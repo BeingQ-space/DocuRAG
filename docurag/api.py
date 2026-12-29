@@ -91,6 +91,8 @@ class AskResponse(BaseModel):
 
     answer: str
     mode: str
+    provider: str
+    model: str
     citations: List[Citation]
     passages: List[Passage]
     trace: List[TraceStep] = [] # empty in single-pass mode
@@ -114,7 +116,7 @@ def _to_passages(docs):
         Passage(
             index=i + 1,
             source=str(d.metadata.get("source", "unknown")),
-            page=str(d.metadata.get("page", "unknown")),
+            page=str(rag.display_page(d.metadata)),
             text=(d.page_content or "").strip(),
         )
         for i, d in enumerate(docs)
@@ -251,9 +253,13 @@ def ask(req: AskRequest):
         raise HTTPException(status_code=500, detail=f"Answering failed: {e}")
             # convert an internal exception into a proper HTTP error
     
+    provider, model = rag.describe_active_model(_llm_kwargs(req))
+
     return AskResponse(
         answer=answer,
         mode=req.mode,
+        provider=provider,
+        model=model,
         citations=[Citation(index=i, label=label) for i, label in citations],
         passages=_to_passages(docs),
         trace=_to_trace(trace),
