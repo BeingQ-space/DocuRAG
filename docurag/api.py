@@ -26,6 +26,7 @@ P.S. File contains 3 sections, 5 classes, and 7 functions.
 from typing import List, Literal, Optional
 
 from fastapi import FastAPI, HTTPException  # framework and error helper
+from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from pydantic import BaseModel, Field  # request/response validation
 
 from . import agent
@@ -176,6 +177,13 @@ app = FastAPI(
     title="DocuRAG API",
     description="Ask questions against an indexded PDF corpus and get cited answers.",
     version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],  # the Next.js dev server
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

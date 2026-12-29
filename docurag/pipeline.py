@@ -41,7 +41,6 @@ from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_ollama import ChatOllama
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from ollama import embed
 
 ########################################################################
 load_dotenv() # loads the .env file
