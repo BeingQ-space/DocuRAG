@@ -39,7 +39,7 @@ Below are the exact steps the application follows to process the questions.
 ### Tested Environment & Dependencies
 - **OS:** MacOS
 - **IDE:** VSCodium
-- **Interpreter:** Python 3.13
+- **Interpreter:** Python 3.14 (newest version all dependencies support; onnxruntime has no 3.15 build yet)
 - **Core dependencies:**
 ```
 langchain                   # orchestration

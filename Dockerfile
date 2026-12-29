@@ -9,7 +9,7 @@
 
 ########################################################################
 # ___ SECTION 1: BUILDING DEPENDENCIES INTO VIRTUALENV ___
-FROM python:3.13-slim AS builder
+FROM python:3.14-slim AS builder
 
 # building tools for compiling wheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -29,7 +29,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 
 # ___ SECTION 2: RUNTIME ___
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 COPY --from=builder /opt/venv /opt/venv
     # cross over the installed packages only, keeping the build essentials behind
