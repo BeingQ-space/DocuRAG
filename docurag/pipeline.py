@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 17 functions, and one main.
+P.S. File contains 5 sections, 18 functions, and one main.
 """
 
 
@@ -55,8 +55,9 @@ MANIFEST_PATH = PDF_PATH / "manifest.json"
 CHUNK_SIZE = 500
 CHUNK_OVERLAP = 50
 
-EMBEDDING_BACKEND = os.environ.get("EMBEDDING_BACKEND", "torch")
-    # "torch" (sentence-transformers) or "onnx" (fastembed)
+EMBEDDING_BACKEND = os.environ.get("EMBEDDING_BACKEND", "onnx")
+    # "onnx" (fastembed, default, no PyTorch needed) or
+    # "torch" (sentence-transformers, needs `uv sync --group torch`)
 EMBEDDING_MODEL = os.environ.get(
     "EMBEDDING_MODEL",
     "sentence-transformers/all-MiniLM-L6-v2"
@@ -495,7 +496,7 @@ def format_retrieval_context(docs):
     blocks = []
     for i, doc in enumerate(docs, start=1):
         src = doc.metadata.get("source", "unknown")
-        page = doc.metadata.get("page", "unknown")
+        page = display_page(doc.metadata)
         snippet = (doc.page_content or "").strip()
         snippet = snippet[:2000]                # bounds the prompts
         blocks.append(f"[{i}] (source={src} page={page})\n {snippet}")
@@ -518,7 +519,7 @@ def docs_citations(docs):
     out = []
     for i, d in enumerate(docs, start=1):
         src = d.metadata.get("source", "unknown")
-        page = d.metadata.get("page", "unknown")
+        page = display_page(d.metadata)
         out.append((i, f"{src} (page {page})"))
 
     return out
@@ -596,8 +597,26 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None):
     return answer_text, citations, docs
 
 
-# ___ SECTION 5: CLI HELPERS & MAIN ___
 # FUNCTION 17
+def display_page(metadata):
+    """
+    Converts a chunk's stored page number into the one a reader sees.
+    PyPDFLoader stores pages 0-based, so the PDF's first page is 0.
+
+    Args:
+        metadata: A Document's metadata dict.
+
+    Returns:
+        The 1-based page number, or "unknown" if none was stored.
+    """
+
+    page = metadata.get("page")
+
+    return page + 1 if isinstance(page, int) else "unknown"
+
+
+# ___ SECTION 5: CLI HELPERS & MAIN ___
+# FUNCTION 18
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).
@@ -610,7 +629,7 @@ def print_retrieval_preview(docs, limit_chars: int = 200):
     print("\nRETRIEVAL RESULTS (top-k chunks)")
     for i, doc in enumerate(docs, start=1):
         src = doc.metadata.get("source", "unknown")
-        page = doc.metadata.get("page", "unknown")
+        page = display_page(doc.metadata)
         snippet = (doc.page_content or "").strip().replace("\n", " ")
         snippet = snippet[:limit_chars] + ("..." if len(snippet) > limit_chars else "")
         print(f"\n{i}) source={src} page={page}\n   {snippet}")

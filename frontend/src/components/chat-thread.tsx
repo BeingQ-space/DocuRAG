@@ -1,95 +1,39 @@
 "use client";
 
 import { useState, type FormEvent, type KeyboardEvent } from "react";
-
-type Citation = { index: number; label: string };
-type Message =
-  | { role: "user"; content: string }
-  | { role: "assistant"; content: string; citations: Citation[] }
-  | { role: "error"; content: string };
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+import { useChat } from "./chat-context";
 
 export function ChatThread() {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: "user",
-      content: "What are the HIPAA breach notification deadlines for a covered entity?",
-    },
-    {
-      role: "assistant",
-      content:
-        "A covered entity must notify affected individuals without unreasonable delay, and no later than 60 days after discovering a breach [1]. If the breach affects 500 or more residents of a state, the entity must also notify prominent media outlets in that area [2].",
-      citations: [
-        { index: 1, label: "HIPAA Basics, p.12" },
-        { index: 2, label: "Privacy Rule Summary, p.4" },
-      ],
-    },
-  ]);
+  const { messages, loading, agentic, setAgentic, send } = useChat();
   const [input, setInput] = useState("");
-  const [agentic, setAgentic] = useState(false);
-  const [loading, setLoading] = useState(false);
 
-  async function send() {
-    const question = input.trim();
-    if (!question || loading) return;
-
-    setMessages((m) => [...m, { role: "user", content: question }]);
+  function submit() {
+    if (!input.trim() || loading) return;
+    void send(input);
     setInput("");
-    setLoading(true);
-
-    try {
-      const res = await fetch(`${API_URL}/ask`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question,
-          top_k: 5,
-          mode: agentic ? "agentic" : "single_pass",
-        }),
-      });
-
-      if (res.status === 409) {
-        setMessages((m) => [
-          ...m,
-          { role: "error", content: "No documents are indexed yet. Add PDFs and ingest before asking." },
-        ]);
-        return;
-      }
-      if (!res.ok) {
-        setMessages((m) => [...m, { role: "error", content: `Request failed (${res.status}).` }]);
-        return;
-      }
-
-      const data = await res.json();
-      setMessages((m) => [
-        ...m,
-        { role: "assistant", content: data.answer, citations: data.citations ?? [] },
-      ]);
-    } catch {
-      setMessages((m) => [
-        ...m,
-        { role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` },
-      ]);
-    } finally {
-      setLoading(false);
-    }
   }
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    void send();
+    submit();
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void send();
+      submit();
     }
   }
 
   return (
     <>
+      {messages.length === 0 && !loading && (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
+          <p className="text-base font-semibold text-foreground">Ask anything about your documents</p>
+          <p>Every answer cites the exact passages it came from.</p>
+        </div>
+      )}
+
       {messages.map((m, i) =>
         m.role === "user" ? (
           <div
@@ -104,7 +48,7 @@ export function ChatThread() {
           </div>
         ) : (
           <div key={i} className="max-w-[72%] self-start px-1 text-sm leading-relaxed">
-            <p>{m.content}</p>
+            <p className="whitespace-pre-wrap">{m.content}</p>
             {m.citations.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
                 {m.citations.map((c) => (
