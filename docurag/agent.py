@@ -26,8 +26,7 @@ P.S. File contains 2 sections and 3 functions.
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
-import rag_pipeline as rag
-
+from . import pipeline as rag
 
 ########################################################################
 

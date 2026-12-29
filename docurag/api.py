@@ -43,8 +43,16 @@ class AskRequest(BaseModel):
     mode: Literal["single_pass", "agentic"] = Field(
         "single_pass", description="Fixed retrieval, or let the model decide when to search."
     )
-    provider: Optional[str] = Field(None, description="LLM provider override.")
-    model: Optional[str] = Field(None, description="Model name override.")
+    provider: Optional[str] = Field(
+        None,
+        description="LLM provider override. Remove line to use server default.", 
+        examples=["anthropic"],
+        )
+    model: Optional[str] = Field(
+        None, 
+        description="Model name override. Remove line to use server default.", 
+        examples=["claude-sonnet-5"],
+        )
 
 
 # CLASS 2
@@ -131,7 +139,7 @@ def _to_trace(trace):
             TraceStep(
                 step=t.get("step", 0),
                 type=t.get("type", "unknown"),
-                tool=t.get("took"),
+                tool=t.get("tool"),
                 query=args.get("query"),
                 k=args.get("k"),
             )

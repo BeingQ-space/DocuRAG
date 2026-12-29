@@ -33,8 +33,8 @@ from pathlib import Path
 
 import gradio as gr
 
-import agent_pipeline as agent
-import rag_pipeline as rag
+from . import agent
+from . import pipeline as rag
 
 ########################################################################
 MAX_CHUNKS = 10             # max passage boxes pre-built
@@ -112,7 +112,7 @@ def _format_trace(trace):
         if kind == "tool_call":
             args = t.get("args", {})
             lines.append(
-                f"**Step {step}** - called '{t.get('tool')}` searching for "
+                f"**Step {step}** - called `{t.get('tool')}` searching for "
                 f"_\"{args.get('query')}\"_ (k={args.get('k')})"
             ) # shows model's own query
         elif kind == "final_answer":
@@ -692,8 +692,4 @@ def build_ui():
         )
     
     return demo
-
-
-if __name__ == "__main__":
-    build_ui().launch()
     
