@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #F1F5F9;
+  --fg: #0F172A;
+  --muted: #64748B;
+  --accent: #059669;
+  --panel: 255 255 255;
+  --panel-alpha: 0.6;
+  --border: 15 23 42;
+  --border-alpha: 0.08;
+  --glow-a: #059669;
+  --glow-b: #6366F1;
+}
+
+.dark {
+  --bg: #0B1220;
+  --fg: #E2E8F0;
+  --muted: #94A3B8;
+  --accent: #34D399;
+  --panel: 15 23 42;
+  --panel-alpha: 0.55;
+  --border: 148 163 184;
+  --border-alpha: 0.15;
+  --glow-a: #34D399;
+  --glow-b: #6366F1;
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--fg);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--accent);
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.glass {
+  background-color: rgb(var(--panel) / var(--panel-alpha));
+  border: 1px solid rgb(var(--border) / var(--border-alpha));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
