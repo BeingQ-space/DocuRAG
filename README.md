@@ -14,7 +14,7 @@ A private, locally-run web application that answers questions about your own col
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark.png">
     <img src="docs/media/app-light.png" alt="DocuRAG answering a question with numbered citations, the retrieved passages in the right panel, and chats in the sidebar" width="900">
   </picture>
-  <br><sub>Answers shown are from Claude Sonnet 5. Local models work too; see <a href="#known-limitations">known limitations</a>.</sub>
+  <br><sub>The cited answer is from Claude Sonnet 5; the greeting above it, from a local Llama 3.2. See <a href="#known-limitations">known limitations</a> for how local models compare.</sub>
 </p>
 
 ## Why DocuRAG
