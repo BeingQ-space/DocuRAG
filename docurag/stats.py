@@ -92,6 +92,7 @@ def system_stats():
         "disk_total": disk.total,
         "disk_free": disk.free,
         "uptime_seconds": round(time.time() - _STARTED),
+        "in_docker": os.path.exists("/.dockerenv"), # Docker creates this file in containers
     }
 
 

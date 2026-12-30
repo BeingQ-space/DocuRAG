@@ -1,0 +1,274 @@
+# Copyright 2026 BeingQ-space
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""
+Document library and index explorer: what's in the PDF folder and the Chroma
+collection, uploading and removing PDFs, browsing chunks, and testing retrieval.
+
+P.S. File contains 3 sections and 9 functions.
+"""
+
+
+from collections import Counter
+from pathlib import Path
+
+import chromadb
+
+from . import pipeline as rag
+
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024 # per file
+
+
+########################################################################
+# ___ SECTION 1: HELPERS ___
+# FUNCTION 1
+def _collection():
+    """
+    Opens the Chroma collection directly (no embedding model needed).
+
+    Returns:
+        The collection, or None if the index doesn't exist yet.
+    """
+
+    if not rag.CHROMA_PATH.exists():
+        return None
+    client = chromadb.PersistentClient(path=str(rag.CHROMA_PATH))
+    try:
+        return client.get_collection(rag.COLLECTION_NAME)
+    except Exception:
+        return None
+
+
+# FUNCTION 2
+def safe_pdf_name(filename):
+    """
+    Turns an uploaded file's name into a safe name inside the PDF folder.
+
+    Args:
+        filename: The name the browser sent (may include a path).
+
+    Returns:
+        The bare file name if it's a usable .pdf name, else None.
+    """
+
+    name = Path(filename or "").name.strip()
+    if not name or name.startswith(".") or not name.lower().endswith(".pdf"):
+        return None
+
+    return name
+
+
+# FUNCTION 3
+def chunk_counts():
+    """
+    Counts chunks per source PDF in the index.
+
+    Returns:
+        A dict of file name -> chunk count (empty if there's no index).
+    """
+
+    col = _collection()
+    if col is None:
+        return {}
+    metas = col.get(include=["metadatas"]).get("metadatas") or []
+
+    return dict(Counter(str((m or {}).get("source", "unknown")) for m in metas))
+
+
+########################################################################
+# ___ SECTION 2: DOCUMENTS ___
+# FUNCTION 4
+def list_documents():
+    """
+    Every PDF known to the folder, the manifest, or the index, with its status:
+    "indexed", "changed" (edited since indexing), "not_indexed", or "missing"
+    (the file is gone but its chunks are still searchable).
+
+    Returns:
+        A list of dicts (name, status, chunks, size, modified), sorted by name.
+    """
+
+    rag.ensure_paths()
+    manifest = rag.load_manifest()
+    counts = chunk_counts()
+    files = {p.name: p for p in rag.PDF_PATH.glob("*.pdf")}
+
+    out = []
+    for name in sorted(set(files) | set(manifest) | set(counts), key=str.lower):
+        path = files.get(name)
+        chunks = counts.get(name, 0)
+        entry = manifest.get(name)
+        if path is None:
+            status = "missing"
+        elif not entry or chunks == 0:
+            status = "not_indexed"
+        elif entry.get("sha256") != rag.sha256_file(path):
+            status = "changed"
+        else:
+            status = "indexed"
+        stat = path.stat() if path else None
+        out.append({
+            "name": name,
+            "status": status,
+            "chunks": chunks,
+            "size": stat.st_size if stat else None,
+            "modified": stat.st_mtime if stat else None,
+        })
+
+    return out
+
+
+# FUNCTION 5
+def save_pdf(name, data):
+    """
+    Writes an uploaded PDF into the PDF folder (replacing a file of the same name).
+
+    Args:
+        name: A name from safe_pdf_name.
+        data: The file's bytes.
+
+    Returns:
+        None if saved, else the reason it was rejected.
+    """
+
+    if len(data) > MAX_UPLOAD_BYTES:
+        return f"Larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
+    if not data.startswith(b"%PDF-"):
+        return "Not a valid PDF"
+    rag.ensure_paths()
+    (rag.PDF_PATH / name).write_bytes(data)
+
+    return None
+
+
+# FUNCTION 6
+def delete_document(name):
+    """
+    Removes a PDF everywhere: its chunks, its manifest entry, and the file.
+
+    Args:
+        name: The PDF's file name.
+
+    Returns:
+        A dict with chunks_removed and file_deleted.
+    """
+
+    removed = rag.remove_chunks(name)
+    manifest = rag.load_manifest()
+    if manifest.pop(name, None) is not None:
+        rag.save_manifest(manifest)
+    path = rag.PDF_PATH / name
+    existed = path.is_file()
+    if existed:
+        path.unlink()
+
+    return {"chunks_removed": removed, "file_deleted": existed}
+
+
+########################################################################
+# ___ SECTION 3: EXPLORER ___
+# FUNCTION 7
+def overview():
+    """
+    A summary of the Chroma collection for the Database page.
+
+    Returns:
+        Collection name, chunk count, chunks per source, embedding dimension,
+        and the distance metric used for similarity.
+    """
+
+    col = _collection()
+    out = {"collection": rag.COLLECTION_NAME, "chunks": 0, "sources": [],
+           "dimension": None, "distance": "l2",
+           "embedding_model": rag.EMBEDDING_MODEL, "embedding_backend": rag.EMBEDDING_BACKEND}
+    if col is None:
+        return out
+
+    out["chunks"] = col.count()
+    out["sources"] = [{"name": k, "chunks": v} for k, v in sorted(chunk_counts().items(), key=lambda kv: kv[0].lower())]
+    sample = col.get(limit=1, include=["embeddings"]).get("embeddings")
+    if sample is not None and len(sample) > 0:
+        out["dimension"] = len(sample[0])
+    space = (col.metadata or {}).get("hnsw:space")
+    if space:
+        out["distance"] = space
+
+    return out
+
+
+# FUNCTION 8
+def browse_chunks(source=None, contains=None, offset=0, limit=20):
+    """
+    Lists stored chunks in reading order (by source, then page), optionally
+    filtered by source PDF and by text (case-insensitive).
+
+    Args:
+        source: Only chunks from this PDF (None for all).
+        contains: Only chunks whose text contains this (None for all).
+        offset: How many matching chunks to skip.
+        limit: How many to return.
+
+    Returns:
+        A dict with total (matches before paging) and the page of chunks.
+    """
+
+    col = _collection()
+    if col is None:
+        return {"total": 0, "chunks": []}
+
+    data = col.get(where={"source": source} if source else None, include=["documents", "metadatas"])
+    rows = list(zip(data.get("ids") or [], data.get("documents") or [], data.get("metadatas") or []))
+    if contains:
+        needle = contains.lower()
+        rows = [r for r in rows if needle in (r[1] or "").lower()]
+
+    def order(r):
+        meta = r[2] or {}
+        page = meta.get("page")
+        return (str(meta.get("source", "")).lower(), page if isinstance(page, int) else 10**9, r[0])
+
+    rows.sort(key=order)
+    chunks = [
+        {"id": cid, "source": str((meta or {}).get("source", "unknown")),
+         "page": rag.display_page(meta or {}), "text": text or "", "chars": len(text or "")}
+        for cid, text, meta in rows[offset:offset + limit]
+    ]
+
+    return {"total": len(rows), "chunks": chunks}
+
+
+# FUNCTION 9
+def search_chunks(query, k=5):
+    """
+    Runs the same similarity search single-pass chat uses, but returns the
+    distance scores too (lower = closer), to see why a passage was picked.
+
+    Args:
+        query: The search text.
+        k: No. of chunks to return.
+
+    Returns:
+        A list of ranked chunks with source, page, text, and distance.
+    """
+
+    db = rag.get_vectordb(rag.build_embeddings())
+    results = db.similarity_search_with_score(query, k=k)
+
+    return [
+        {"rank": i + 1, "source": str(d.metadata.get("source", "unknown")),
+         "page": rag.display_page(d.metadata), "text": (d.page_content or "").strip(),
+         "distance": round(float(score), 4)}
+        for i, (d, score) in enumerate(results)
+    ]

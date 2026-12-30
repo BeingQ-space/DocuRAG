@@ -62,7 +62,7 @@ export function ChatExport() {
       </button>
       <div
         inert={!open}
-        className={`glass absolute right-0 z-20 mt-2 flex w-52 origin-top-right flex-col rounded-xl p-1 transition duration-150 ease-out motion-reduce:transition-none ${
+        className={`glass-menu absolute right-0 z-20 mt-2 flex w-52 origin-top-right flex-col rounded-xl p-1 transition duration-150 ease-out motion-reduce:transition-none ${
           open ? "scale-100 opacity-100" : "pointer-events-none scale-95 opacity-0"
         }`}
       >

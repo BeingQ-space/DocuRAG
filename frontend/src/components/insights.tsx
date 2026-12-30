@@ -19,6 +19,7 @@ type SystemStats = {
   disk_total: number;
   disk_free: number;
   uptime_seconds: number;
+  in_docker?: boolean;
 };
 
 type OllamaModel = {
@@ -158,8 +159,21 @@ function Card({ title, subtitle, children }: { title: string; subtitle: string; 
   );
 }
 
-function Meter({ label, percent, detail }: { label: string; percent: number; detail: string }) {
+// "usage" meters turn amber at 85% and red at 95%; "plain" ones (where
+// higher is good, like GPU share) always use the accent color.
+function Meter({
+  label,
+  percent,
+  detail,
+  tone = "plain",
+}: {
+  label: string;
+  percent: number;
+  detail: string;
+  tone?: "usage" | "plain";
+}) {
   const value = Math.min(100, Math.max(0, percent));
+  const color = tone === "usage" && value >= 95 ? "bg-red-500" : tone === "usage" && value >= 85 ? "bg-amber-500" : "bg-accent";
   return (
     <div>
       <div className="flex justify-between gap-3 text-sm">
@@ -175,7 +189,7 @@ function Meter({ label, percent, detail }: { label: string; percent: number; det
         className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted-foreground/15"
       >
         <div
-          className="h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none"
+          className={`h-full rounded-full transition-[width,background-color] duration-500 motion-reduce:transition-none ${color}`}
           style={{ width: `${value}%` }}
         />
       </div>
@@ -216,21 +230,27 @@ function Note({ children }: { children: ReactNode }) {
 // ---------- cards ----------
 
 function SystemCard({ s }: { s?: SystemStats | Failed }) {
+  const subtitle =
+    s && !failed(s) && s.in_docker
+      ? "The Docker container running the API, not your Mac itself"
+      : "The machine running the API";
   return (
-    <Card title="System" subtitle="The machine running the API (inside Docker: the container, not your Mac)">
+    <Card title="System" subtitle={subtitle}>
       {!s ? (
         <Note>Loading...</Note>
       ) : failed(s) ? (
         <Note>Unavailable: {s.error}</Note>
       ) : (
         <>
-          <Meter label="CPU" percent={s.cpu_percent} detail={`${s.cpu_percent.toFixed(0)}% of ${s.cpu_count} cores`} />
+          <Meter label="CPU" tone="usage" percent={s.cpu_percent} detail={`${s.cpu_percent.toFixed(0)}% of ${s.cpu_count} cores`} />
           <Meter
+            tone="usage"
             label="Memory"
             percent={s.memory_percent}
             detail={`${formatBytes(s.memory_used)} of ${formatBytes(s.memory_total)}`}
           />
           <Meter
+            tone="usage"
             label="Disk (data folder)"
             percent={s.disk_total ? (1 - s.disk_free / s.disk_total) * 100 : 0}
             detail={`${formatBytes(s.disk_free)} free of ${formatBytes(s.disk_total)}`}

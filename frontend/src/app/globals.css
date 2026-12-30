@@ -62,3 +62,34 @@ body {
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
 }
+
+/* Menus and popovers: more opaque and more blurred than .glass, with a soft
+   shadow, so text behind them doesn't show through. */
+.glass-menu {
+  background-color: rgb(var(--panel) / 0.88);
+  border: 1px solid rgb(var(--border) / calc(var(--border-alpha) * 1.6));
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.45);
+}
+
+/* Tailwind v4 dropped the hand cursor on buttons; bring it back for every
+   clickable control, and show "not allowed" on disabled ones. */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href],
+  select:not(:disabled),
+  summary,
+  label:has(> input[type="checkbox"]:not(:disabled)),
+  input[type="checkbox"]:not(:disabled),
+  input[type="range"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
+  }
+}

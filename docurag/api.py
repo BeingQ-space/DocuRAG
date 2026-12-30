@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 6 classes, and 9 functions.
+P.S. File contains 3 sections, 6 classes, and 14 functions.
 """
 
 
@@ -27,11 +27,12 @@ import importlib.util
 import os
 from typing import List, Literal, Optional
 
-from fastapi import FastAPI, HTTPException  # framework and error helper
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile  # framework and helpers
 from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from pydantic import BaseModel, Field  # request/response validation
 
 from . import agent
+from . import library
 from . import pipeline as rag
 from . import stats
 
@@ -238,13 +239,14 @@ def list_documents():
     Lists the PDFs currently available to the index.
 
     Returns:
-        The document directory and the filenames in it.
+        The file names in the PDF folder (count, documents), plus "files":
+        every known PDF with its index status and chunk count.
     """
     
-    rag.ensure_paths()
-    files = sorted(p.name for p in rag.PDF_PATH.glob("*pdf"))
+    files = library.list_documents()
+    names = [f["name"] for f in files if f["status"] != "missing"]
 
-    return {"count": len(files), "documents": files}
+    return {"count": len(names), "documents": names, "files": files}
 
 
 # FUNCTION 6
@@ -401,3 +403,126 @@ def get_stats():
             out[key] = {"error": str(e)}
 
     return out
+
+
+# FUNCTION 10
+@app.post("/documents")
+def upload_documents(files: List[UploadFile] = File(...)):
+    """
+    Saves uploaded PDFs into the PDF folder and indexes them right away.
+
+    Args:
+        files: One or more PDFs, sent as the multipart form field "files".
+
+    Returns:
+        Per-file results (indexed, failed, or rejected with a reason), the
+        number of chunks added, and the updated document list.
+    """
+
+    results, saved = [], []
+    for f in files:
+        name = library.safe_pdf_name(f.filename)
+        if name is None:
+            results.append({"name": f.filename or "unnamed", "status": "rejected",
+                            "reason": "Only .pdf files are accepted"})
+            continue
+        reason = library.save_pdf(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
+        if reason:
+            results.append({"name": name, "status": "rejected", "reason": reason})
+        else:
+            saved.append(name)
+
+    try:
+        added = rag.add_new_pdfs_if_needed() if saved else 0
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Saved, but indexing failed: {e}")
+
+    counts = library.chunk_counts()
+    for name in saved:
+        n = counts.get(name, 0)
+        results.append({"name": name, "status": "indexed" if n else "failed", "chunks": n,
+                        "reason": None if n else "No text could be read (encrypted, or scanned images only?)"})
+
+    return {"results": results, "chunks_added": added, "files": library.list_documents()}
+
+
+# FUNCTION 11
+@app.delete("/documents/{name}")
+def delete_document(name: str):
+    """
+    Removes a PDF everywhere: its chunks in the index, its manifest entry, and the file.
+
+    Args:
+        name: The PDF's file name.
+
+    Returns:
+        How many chunks were removed, whether a file was deleted, and the updated list.
+
+    Raises:
+        HTTPException: 400 for an unsafe name, 404 if no such document is known.
+    """
+
+    if library.safe_pdf_name(name) != name:
+        raise HTTPException(status_code=400, detail="Not a valid PDF name.")
+    if name not in {f["name"] for f in library.list_documents()}:
+        raise HTTPException(status_code=404, detail="No such document.")
+
+    return {**library.delete_document(name), "files": library.list_documents()}
+
+
+# FUNCTION 12
+@app.get("/database")
+def database_overview():
+    """Collection summary for the Database page: chunks, sources, dimension, metric."""
+
+    return library.overview()
+
+
+# FUNCTION 13
+@app.get("/chunks")
+def list_chunks(
+    source: Optional[str] = None,
+    q: Optional[str] = None,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+):
+    """
+    Browses stored chunks in reading order, optionally filtered.
+
+    Args:
+        source: Only chunks from this PDF.
+        q: Only chunks containing this text (case-insensitive).
+        offset: Matches to skip.
+        limit: Matches to return.
+
+    Returns:
+        The total number of matches and one page of chunks.
+    """
+
+    return library.browse_chunks(source or None, q or None, offset, limit)
+
+
+# FUNCTION 14
+@app.get("/search")
+def search(q: str = Query(..., min_length=1), k: int = Query(5, ge=1, le=20)):
+    """
+    Tests retrieval: the chunks single-pass chat would retrieve for this text,
+    with distance scores (lower = closer).
+
+    Args:
+        q: The search text.
+        k: No. of chunks to return.
+
+    Returns:
+        The query and the ranked results.
+
+    Raises:
+        HTTPException: 409 if nothing is indexed, 500 if the search fails.
+    """
+
+    if not rag.chroma_collection_is_nonempty():
+        raise HTTPException(status_code=409, detail="No documents are indexed yet.")
+    try:
+        return {"query": q, "results": library.search_chunks(q, k)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Search failed: {e}")
