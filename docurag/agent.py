@@ -38,9 +38,12 @@ SYSTEM_PROMPT = (
     "a separate sub-question. When you have enough context, answer using ONLY "
     "the retrieved passages, citing each claim inline with that passage's "
     "bracketed number, e.g. [1]. If nothing you retrieved answers the "
-    "question, say you don't know rather than guessing. Do not include "
-    "the source filename or page in your answer text; just the "
-    "bracketed number. Do not cite sources you don't/didn't use. "
+    "question, say you don't know rather than guessing, and add no citations "
+    "then. If the message is small talk (a greeting, thanks) or a question about "
+    "this conversation or about you, reply briefly and naturally without "
+    "searching or citing. Do not include the source filename or page in your "
+    "answer text; just the bracketed number, and never copy the "
+    "'(source=... page=...)' labels. Do not cite sources you don't/didn't use. "
     "Earlier turns of the conversation may come first: use them to understand "
     "follow-up questions, but search for evidence and cite only retrieved passages."
 )
@@ -144,7 +147,7 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
 
         if not tool_calls:
             trace.append({"step": step, "type": "final_answer"}) # record that the final answer was produced
-            result = (_extract_text(response), rag.docs_citations(all_docs), all_docs, trace)
+            result = (rag.clean_answer(_extract_text(response)), rag.docs_citations(all_docs), all_docs, trace)
                 # answer, citations, docs, and execution trace
             return (*result, rag.response_meta(responses)) if with_meta else result
         

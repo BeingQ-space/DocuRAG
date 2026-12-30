@@ -1,6 +1,14 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import {
   PROVIDER_LABEL,
   memorySwitches,
@@ -11,6 +19,7 @@ import {
   type Citation,
 } from "./chat-context";
 import { CopyButton, ICON_BUTTON } from "./copy-button";
+import { uploadPdfs, uploadSummary } from "./documents-api";
 import { Markdown } from "./markdown";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
@@ -117,12 +126,19 @@ export function ChatThread() {
     renderMarkdown,
     focus,
     send,
+    stop,
     editQuestion,
     switchVersion,
   } = useChat();
   const [input, setInput] = useState("");
   const [editing, setEditing] = useState<Editing | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const noteId = useRef(0);
+  const [uploading, setUploading] = useState(false);
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0); // enter/leave fire for every child; count to know when the drag really left
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
   const editTurn = editing?.chatId === activeId ? editing.turnId : null;
@@ -154,10 +170,54 @@ export function ChatThread() {
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Escape" && loading) {
+      e.preventDefault();
+      stop();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
     }
+  }
+
+  // The composer's "+": upload PDFs and index them without leaving the chat.
+  async function uploadFromChat(list: File[]) {
+    if (list.length === 0 || uploading) return;
+    const id = ++noteId.current;
+    setUploading(true);
+    setUploadNote(`Uploading and indexing ${list.length} PDF${list.length === 1 ? "" : "s"}...`);
+    try {
+      setUploadNote(uploadSummary((await uploadPdfs(list)).results));
+    } catch (e) {
+      setUploadNote(e instanceof Error ? e.message : "Upload failed.");
+    } finally {
+      setUploading(false);
+      setTimeout(() => noteId.current === id && setUploadNote(null), 8000);
+    }
+  }
+
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+
+  function onDragEnter(e: DragEvent<HTMLDivElement>) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current++;
+    setDragging(true);
+  }
+
+  function onDragLeave(e: DragEvent<HTMLDivElement>) {
+    if (!hasFiles(e)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  }
+
+  function onDrop(e: DragEvent<HTMLDivElement>) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    void uploadFromChat([...e.dataTransfer.files]);
   }
 
   function saveEdit() {
@@ -170,7 +230,13 @@ export function ChatThread() {
     renderMarkdown ? <Markdown>{content}</Markdown> : <p className="whitespace-pre-wrap">{content}</p>;
 
   return (
-    <>
+    <div
+      className="relative flex min-h-0 flex-1 flex-col gap-5"
+      onDragEnter={onDragEnter}
+      onDragOver={(e) => hasFiles(e) && e.preventDefault()}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
         {messages.length === 0 && !loading && (
           <div className={`flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground ${APPEAR}`}>
@@ -307,11 +373,32 @@ export function ChatThread() {
         <div ref={endRef} />
       </div>
 
+      {uploadNote && (
+        <p role="status" className={`px-1 text-xs text-muted-foreground ${APPEAR}`}>
+          {uploading ? <span className="animate-pulse motion-reduce:animate-none">{uploadNote}</span> : uploadNote}
+        </p>
+      )}
       <form onSubmit={handleSubmit} className="glass flex items-center gap-2 rounded-2xl p-2.5">
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          multiple
+          aria-label="Choose PDFs to add"
+          className="hidden"
+          onChange={(e) => {
+            const list = [...(e.target.files ?? [])];
+            e.target.value = "";
+            void uploadFromChat(list);
+          }}
+        />
         <button
           type="button"
-          aria-label="Upload a document"
-          className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground"
+          aria-label="Add PDFs"
+          title="Add PDFs to your library"
+          disabled={uploading}
+          onClick={() => fileRef.current?.click()}
+          className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:text-accent active:scale-95 disabled:opacity-50"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
             <path d="M12 5v14M5 12h14" strokeLinecap="round" />
@@ -333,17 +420,42 @@ export function ChatThread() {
           <input type="checkbox" checked={agentic} onChange={(e) => setAgentic(e.target.checked)} />
           Agentic
         </label>
-        <button
-          type="submit"
-          disabled={busy}
-          aria-label="Send"
-          className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white transition active:scale-95 disabled:opacity-50 dark:text-[#0B1220]"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <path d="M3 11l18-7-7 18-2-7-9-4z" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
+        {loading ? (
+          <button
+            type="button"
+            onClick={stop}
+            aria-label="Stop answering"
+            title="Stop (Esc)"
+            className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white transition active:scale-95 dark:text-[#0B1220]"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="5" y="5" width="14" height="14" rx="2.5" />
+            </svg>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={busy}
+            aria-label="Send"
+            className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white transition active:scale-95 disabled:opacity-50 dark:text-[#0B1220]"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M3 11l18-7-7 18-2-7-9-4z" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        )}
       </form>
-    </>
+
+      {dragging && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent/10 backdrop-blur-sm ${APPEAR}`}
+        >
+          <p className="rounded-xl bg-background/80 px-4 py-2 text-sm font-semibold text-accent">
+            Drop PDFs to add them to your library
+          </p>
+        </div>
+      )}
+    </div>
   );
 }

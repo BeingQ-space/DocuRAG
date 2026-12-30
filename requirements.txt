@@ -350,7 +350,9 @@ python-dotenv==1.2.4
     #   pydantic-settings
     #   uvicorn
 python-multipart==0.0.32
-    # via gradio
+    # via
+    #   docu-rag
+    #   gradio
 pytz==2026.4
     # via gradio
 pyyaml==6.0.3

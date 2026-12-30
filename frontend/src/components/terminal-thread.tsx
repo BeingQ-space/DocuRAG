@@ -45,7 +45,7 @@ function Prompt() {
 }
 
 export function TerminalThread() {
-  const { activeId, messages, loading, busy, focus, send } = useChat();
+  const { activeId, messages, loading, busy, focus, send, stop } = useChat();
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   const switches = modelSwitches(messages);
@@ -146,13 +146,24 @@ export function TerminalThread() {
           placeholder='ask "your question"'
           className="flex-1 bg-transparent px-1 py-2 font-mono text-sm outline-none"
         />
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-white disabled:opacity-50 dark:text-[#0B1220]"
-        >
-          Run
-        </button>
+        {loading ? (
+          <button
+            type="button"
+            onClick={stop}
+            aria-label="Stop answering"
+            className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-white dark:text-[#0B1220]"
+          >
+            Stop
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={busy}
+            className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-white disabled:opacity-50 dark:text-[#0B1220]"
+          >
+            Run
+          </button>
+        )}
       </form>
     </>
   );

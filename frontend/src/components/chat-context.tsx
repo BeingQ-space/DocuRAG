@@ -146,6 +146,7 @@ type ChatState = {
   focus: Focus | null; // a message to scroll to and highlight (from search)
   reveal: (chatId: string, versionId: string, role: "question" | "answer") => void;
   send: (question: string) => Promise<void>;
+  stop: () => void; // cancel the answer being waited for
   editQuestion: (turnId: string, text: string) => Promise<void>;
   switchVersion: (turnId: string, delta: number) => void;
 };
@@ -499,6 +500,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [modelsError, setModelsError] = useState(false);
   const [focus, setFocus] = useState<Focus | null>(null);
   const nonce = useRef(1);
+  const abort = useRef<AbortController | null>(null);
 
   function setConversations(change: (cs: Conversation[]) => Conversation[]) {
     chatStore.set((s) => ({ ...s, conversations: change(s.conversations) }));
@@ -562,12 +564,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // the user switches chats or versions while waiting.
   async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[]) {
     setPending({ chatId, versionId });
+    const controller = new AbortController();
+    abort.current = controller;
     const started = performance.now();
     const setReply = (reply: Reply, result: AskResult | null = null) =>
       updateRoot(chatId, (r) => updateVersion(r, versionId, (v) => ({ ...v, reply, result })));
 
     try {
       const res = await fetch(`${API_URL}/ask`, {
+        signal: controller.signal,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -618,10 +623,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }
       );
     } catch {
-      setReply({ role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` });
+      setReply(
+        controller.signal.aborted
+          ? { role: "error", content: "You stopped this answer." }
+          : { role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` }
+      );
     } finally {
+      if (abort.current === controller) abort.current = null;
       setPending(null);
     }
+  }
+
+  function stop() {
+    abort.current?.abort();
   }
 
   async function send(raw: string) {
@@ -718,6 +732,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         focus,
         reveal,
         send,
+        stop,
         editQuestion,
         switchVersion,
       }}

@@ -8,8 +8,8 @@ import { ThemeToggle } from "./theme-toggle";
 // Tabs with an href are real pages; the rest aren't built yet.
 const TABS: { label: string; href?: string }[] = [
   { label: "Chat", href: "/" },
-  { label: "Documents" },
-  { label: "Database" },
+  { label: "Documents", href: "/documents" },
+  { label: "Database", href: "/database" },
   { label: "Insights", href: "/insights" },
   { label: "Settings" },
 ];

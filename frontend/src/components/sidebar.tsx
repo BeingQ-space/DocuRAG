@@ -42,8 +42,85 @@ function Hit({ hit, onOpen }: { hit: SearchHit; onOpen: () => void }) {
   );
 }
 
-function ModelPicker() {
+function ChipIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <rect x="7" y="7" width="10" height="10" rx="2" />
+      <path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+// The model menu, shared by the expanded picker and the collapsed rail's
+// shortcut. Provider headers are styled apart from the models under them.
+function ModelMenu({ onClose, className }: { onClose: () => void; className: string }) {
   const { providers, modelsError, selection, setSelection } = useChat();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // Move focus into the menu so the keyboard (and Escape) work right away.
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, []);
+
+  return (
+    <div
+      ref={menuRef}
+      role="dialog"
+      aria-label="Choose a model"
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      className={`glass-menu max-h-[60vh] overflow-y-auto rounded-xl p-1.5 animate-fade-up motion-reduce:animate-none ${className}`}
+    >
+      {modelsError ? (
+        <p className="p-2 text-xs text-red-500">Can&apos;t reach the API to list models.</p>
+      ) : !providers ? (
+        <p className="p-2 text-xs text-muted-foreground">Loading models...</p>
+      ) : (
+        providers.map((p, i) => (
+          <div key={p.provider} role="group" aria-label={PROVIDER_LABEL[p.provider] ?? p.provider}
+            className={i > 0 ? "mt-1.5 border-t border-muted-foreground/20 pt-1.5" : ""}
+          >
+            <p className="flex flex-wrap items-baseline justify-between gap-x-2 px-2 pb-1 pt-1 text-[0.68rem] font-bold uppercase tracking-wider text-muted-foreground">
+              <span>{PROVIDER_LABEL[p.provider] ?? p.provider}</span>
+              {!p.available && p.note && (
+                <span className="font-medium normal-case tracking-normal text-amber-600 dark:text-amber-400">{p.note}</span>
+              )}
+            </p>
+            {p.models.map((m) => {
+              const active = selection?.provider === p.provider && selection.model === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={!p.available}
+                  aria-pressed={active}
+                  onClick={() => {
+                    setSelection({ provider: p.provider, model: m });
+                    onClose();
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pl-4 pr-2 text-left text-sm transition-colors duration-150 disabled:opacity-40 ${
+                    active ? "bg-accent/15 font-semibold text-accent" : "hover:bg-accent/10"
+                  }`}
+                >
+                  <span className="truncate">{m}</span>
+                  {active && (
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M5 12.5l4.5 4.5L19 7.5" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+// Expanded sidebar's model picker: shows the current model and opens the menu upward.
+function ModelPicker() {
+  const { providers, modelsError, selection } = useChat();
+  const [open, setOpen] = useState(false);
 
   if (modelsError) return <p className="text-xs text-red-500">Can&apos;t reach the API to list models.</p>;
   if (!providers) return <p className="text-xs text-muted-foreground">Loading models...</p>;
@@ -51,36 +128,40 @@ function ModelPicker() {
   const notes = providers.filter((p) => !p.available && p.note);
 
   return (
-    <>
-      <label htmlFor="model-picker" className="sr-only">
-        Model
-      </label>
-      <select
-        id="model-picker"
-        value={selection ? `${selection.provider}::${selection.model}` : ""}
-        onChange={(e) => {
-          const [provider, ...rest] = e.target.value.split("::");
-          setSelection({ provider, model: rest.join("::") });
-        }}
-        className="glass w-full rounded-lg px-3 py-2 text-sm"
+    <div className="relative">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={selection ? `Model: ${selection.model}. Change model` : "Choose a model"}
+        onClick={() => setOpen((o) => !o)}
+        className="glass flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:text-accent"
       >
-        {providers.map((p) => (
-          <optgroup key={p.provider} label={PROVIDER_LABEL[p.provider] ?? p.provider}>
-            {p.models.length === 0 ? (
-              <option disabled value="">
-                {p.note ?? "Unavailable"}
-              </option>
-            ) : (
-              p.models.map((m) => (
-                <option key={m} value={`${p.provider}::${m}`} disabled={!p.available}>
-                  {m}
-                  {p.available ? "" : " (unavailable)"}
-                </option>
-              ))
-            )}
-          </optgroup>
-        ))}
-      </select>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold">{selection?.model ?? "Choose a model"}</span>
+          {selection && (
+            <span className="block text-xs text-muted-foreground">{PROVIDER_LABEL[selection.provider] ?? selection.provider}</span>
+          )}
+        </span>
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          aria-hidden="true"
+          className={`flex-shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? "" : "rotate-180"}`}
+        >
+          <path d="M6 15l6-6 6 6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && (
+        <>
+          <div aria-hidden="true" className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
+          <ModelMenu onClose={() => setOpen(false)} className="absolute bottom-full left-0 z-30 mb-2 w-full" />
+        </>
+      )}
       {notes.length > 0 && (
         <ul className="mt-2 space-y-0.5 text-xs text-muted-foreground">
           {notes.map((p) => (
@@ -90,7 +171,7 @@ function ModelPicker() {
           ))}
         </ul>
       )}
-    </>
+    </div>
   );
 }
 
@@ -105,7 +186,9 @@ export function Sidebar() {
     reveal,
     sidebarCollapsed: collapsed,
     setSidebarCollapsed: setCollapsed,
+    selection,
   } = useChat();
+  const [modelMenu, setModelMenu] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
@@ -128,18 +211,23 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Chats"
-      className={`relative flex min-h-0 flex-col overflow-hidden transition-[width] duration-300 ease-out motion-reduce:transition-none max-[680px]:hidden ${
+      className={`relative flex min-h-0 flex-col transition-[width] duration-300 ease-out motion-reduce:transition-none max-[680px]:hidden ${
         collapsed ? "w-16" : "w-[260px]"
       }`}
     >
-      {/* Fixed-width contents: the panel's width animates and clips them. */}
-      <div className="flex min-h-0 w-[260px] flex-1 flex-col gap-5 p-5">
+      {/* Fixed-width contents, clipped by this wrapper while the width animates.
+          The clip lives here (not on the aside) so the model menu can open beside the rail. */}
+      <div className="absolute inset-0 overflow-hidden">
+      <div className="flex h-full w-[260px] flex-col gap-5 p-5">
         <div className="-ml-2.5 flex items-center gap-2">
           <button
             type="button"
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-expanded={!collapsed}
-            onClick={() => setCollapsed(!collapsed)}
+            onClick={() => {
+              setCollapsed(!collapsed);
+              setModelMenu(false);
+            }}
             className="glass flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition active:scale-95"
           >
             <svg
@@ -276,6 +364,7 @@ export function Sidebar() {
           <ModelPicker />
         </div>
       </div>
+      </div>
 
       {/* Collapsed shortcut: new chat, just below the toggle. */}
       <button
@@ -303,6 +392,25 @@ export function Sidebar() {
       >
         <SearchIcon />
       </button>
+      <button
+        type="button"
+        aria-label="Choose model"
+        aria-expanded={modelMenu}
+        title={selection ? `Model: ${selection.model}` : "Choose model"}
+        onClick={() => setModelMenu((open) => !open)}
+        inert={!collapsed}
+        className={`glass absolute bottom-5 left-2.5 flex h-11 w-11 items-center justify-center rounded-lg transition duration-200 active:scale-95 motion-reduce:transition-none ${
+          modelMenu ? "text-accent" : "text-muted-foreground"
+        } ${collapsed ? "opacity-100" : "pointer-events-none opacity-0"}`}
+      >
+        <ChipIcon />
+      </button>
+      {modelMenu && collapsed && (
+        <>
+          <div aria-hidden="true" className="fixed inset-0 z-20" onClick={() => setModelMenu(false)} />
+          <ModelMenu onClose={() => setModelMenu(false)} className="absolute bottom-5 left-full z-30 ml-2 w-64" />
+        </>
+      )}
     </aside>
   );
 }

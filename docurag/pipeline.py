@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 21 functions, and one main.
+P.S. File contains 5 sections, 23 functions, and one main.
 """
 
 
@@ -376,6 +376,8 @@ def add_new_pdfs_if_needed():
         f"chunked_pdf_names={chunked_pdf_names}"
         )                                                           # manifest update will be based on this
     if chunks:                                                      # add (& persistance is already default)
+        for pf_name in chunked_pdf_names:                           # changed files: drop old chunks first,
+            remove_chunks(pf_name)                                  # or both versions stay searchable
         vector_db.add_documents(chunks)
         print(f"Chroma index stored at: {CHROMA_PATH.resolve()}")
     else:
@@ -585,12 +587,16 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     prompt = ChatPromptTemplate.from_messages(messages=[
         ("system",
         "Answer the user's question using ONLY the provided context. "
-        "If the context is insufficient, say you don't know. "
+        "If the context is insufficient, say you don't know, and add no citations then. "
+        "If the message is small talk (a greeting, thanks) or a question about this "
+        "conversation or about you, reply briefly and naturally from the conversation "
+        "itself, without citations, instead of using the context. "
         "Each context item is numbered (1, 2, 3, ...). When a claim comes from a "
         "context item, cite it inline with that item's number in square brackets, "
         "e.g. [1] or [2]. Use the actual number, never the literal letter n. "
         "Do not include the source filename or page in your answer text; just the "
-        "bracketed number. Do not cite sources you don't/didn't use. "
+        "bracketed number, and never copy the '(source=... page=...)' labels. "
+        "Do not cite sources you don't/didn't use. "
         "Earlier turns of the conversation may come first so you can follow up on "
         "them; still answer only from the numbered context below."),
         MessagesPlaceholder("history", optional=True),
@@ -615,6 +621,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         answer_text = str(content)
 
     
+    answer_text = clean_answer(answer_text) # strip context labels the model copied
     if with_meta:
         meta = response_meta(calls + [resp])
         meta["search_query"] = search_query if history else None
@@ -737,8 +744,54 @@ def condense_question(llm, history, question):
     return (query or question), resp
 
 
-# ___ SECTION 5: CLI HELPERS & MAIN ___
 # FUNCTION 21
+def remove_chunks(source_name):
+    """
+    Deletes every chunk that came from one PDF, using a direct PersistentClient
+    so it works without building an embedding model.
+
+    Args:
+        source_name: The PDF's file name, as stored in each chunk's "source" metadata.
+
+    Returns:
+        No. of chunks removed (0 if the index or collection doesn't exist yet).
+    """
+
+    if not CHROMA_PATH.exists():
+        return 0
+
+    client = chromadb.PersistentClient(path=str(CHROMA_PATH))
+    try:
+        col = client.get_collection(COLLECTION_NAME)
+    except Exception:
+        return 0
+
+    ids = col.get(where={"source": source_name}, include=[]).get("ids") or []
+    if ids:
+        col.delete(ids=ids)
+
+    return len(ids)
+
+
+# FUNCTION 22
+def clean_answer(text):
+    """
+    Removes context labels a model sometimes copies into its answer, such as
+    "(source=guide.pdf page=36)", even though the prompt says not to.
+    Leaves everything else, including list indentation, untouched.
+
+    Args:
+        text: The model's answer.
+
+    Returns:
+        The answer without copied labels.
+    """
+
+    return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
+
+
+# ___ SECTION 5: CLI HELPERS & MAIN ___
+# FUNCTION 23
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).
