@@ -12,30 +12,54 @@ export type TraceStep = {
   k?: number | null;
 };
 
+// What we know about the model call behind one answer. `model` is what was
+// requested; `reportedModel`, tokens, and load time come from the provider's
+// own response (null when the provider doesn't report them).
+export type AnswerMeta = {
+  provider: string;
+  model: string;
+  reportedModel: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  loadSeconds: number | null;
+  latencyMs: number;
+};
+
 export type AskResult = {
   question: string;
   answer: string;
   mode: string;
-  provider: string;
-  model: string;
+  meta: AnswerMeta;
   citations: Citation[];
   passages: Passage[];
   trace: TraceStep[];
   cited: number[];
-  latencyMs: number;
 };
 
-export type Message =
-  | { role: "user"; content: string }
-  | { role: "assistant"; content: string; citations: Citation[] }
+export type Reply =
+  | { role: "assistant"; content: string; citations: Citation[]; meta: AnswerMeta }
   | { role: "error"; content: string };
 
-export type Conversation = {
+// One version of a question. Editing a question adds a version; each version
+// keeps its own answer and its own follow-up turns, so switching versions
+// switches the whole conversation below it.
+export type Version = {
   id: string;
-  title: string;
-  messages: Message[];
-  lastResult: AskResult | null;
+  question: string;
+  reply: Reply | null;
+  result: AskResult | null;
+  next: Turn | null;
 };
+
+// One question slot, holding every version of that question.
+export type Turn = { id: string; versions: Version[]; active: number };
+
+export type Conversation = { id: string; title: string; root: Turn | null };
+
+// The flat list the views render: the versions currently shown, top to bottom.
+export type Message =
+  | { role: "user"; content: string; turnId: string; versionId: string; version: number; versions: number }
+  | ({ versionId: string } & Reply);
 
 export type ProviderInfo = {
   provider: string;
@@ -49,9 +73,10 @@ export type Selection = { provider: string; model: string };
 type ChatState = {
   conversations: Conversation[];
   activeId: string;
+  activeTitle: string;
   messages: Message[];
   lastResult: AskResult | null;
-  loading: boolean; // the active chat is waiting for an answer
+  loading: boolean; // the shown path is waiting for an answer
   busy: boolean; // any chat is waiting (one request at a time)
   newChat: () => void;
   selectChat: (id: string) => void;
@@ -66,18 +91,117 @@ type ChatState = {
   renderMarkdown: boolean;
   setRenderMarkdown: (value: boolean) => void;
   send: (question: string) => Promise<void>;
+  editQuestion: (turnId: string, text: string) => Promise<void>;
+  switchVersion: (turnId: string, delta: number) => void;
 };
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const ChatContext = createContext<ChatState | null>(null);
 
-const emptyChat = (id: string): Conversation => ({
-  id,
-  title: "New chat",
-  messages: [],
-  lastResult: null,
-});
+export const PROVIDER_LABEL: Record<string, string> = {
+  anthropic: "Anthropic",
+  ollama: "Ollama (local)",
+  openai: "OpenAI",
+  google: "Google",
+  mistral: "Mistral",
+  groq: "Groq",
+};
+
+// ---------- conversation tree helpers (pure) ----------
+
+// The versions currently shown, from the first question down. If the backend
+// ever gets conversation memory, this path (and only this path) is the history
+// to send, so other versions never leak into the context.
+export function activePath(root: Turn | null): { turn: Turn; version: Version }[] {
+  const path: { turn: Turn; version: Version }[] = [];
+  let turn = root;
+  while (turn) {
+    const version = turn.versions[turn.active];
+    path.push({ turn, version });
+    turn = version.next;
+  }
+  return path;
+}
+
+export function pathMessages(root: Turn | null): Message[] {
+  const out: Message[] = [];
+  for (const { turn, version } of activePath(root)) {
+    out.push({
+      role: "user",
+      content: version.question,
+      turnId: turn.id,
+      versionId: version.id,
+      version: turn.active + 1,
+      versions: turn.versions.length,
+    });
+    if (version.reply) out.push({ ...version.reply, versionId: version.id });
+  }
+  return out;
+}
+
+// The newest answer on the shown path (drives the right rail).
+export function latestResult(root: Turn | null): AskResult | null {
+  let result: AskResult | null = null;
+  for (const { version } of activePath(root)) if (version.result) result = version.result;
+  return result;
+}
+
+// Applies `change` to the turn with this id, wherever it sits in the tree.
+export function updateTurn(turn: Turn | null, id: string, change: (t: Turn) => Turn): Turn | null {
+  if (!turn) return null;
+  if (turn.id === id) return change(turn);
+  return {
+    ...turn,
+    versions: turn.versions.map((v) => (v.next ? { ...v, next: updateTurn(v.next, id, change) } : v)),
+  };
+}
+
+// Applies `change` to the version with this id, wherever it sits in the tree.
+export function updateVersion(turn: Turn | null, id: string, change: (v: Version) => Version): Turn | null {
+  if (!turn) return null;
+  return {
+    ...turn,
+    versions: turn.versions.map((v) => {
+      const updated = v.id === id ? change(v) : v;
+      return updated.next ? { ...updated, next: updateVersion(updated.next, id, change) } : updated;
+    }),
+  };
+}
+
+// Adds a turn after the last version currently shown.
+export function appendTurn(turn: Turn | null, added: Turn): Turn {
+  if (!turn) return added;
+  return {
+    ...turn,
+    versions: turn.versions.map((v, i) => (i === turn.active ? { ...v, next: appendTurn(v.next, added) } : v)),
+  };
+}
+
+// ---------- display helpers ----------
+
+// The provider-reported model name when there is one, else the requested one.
+export function modelLabel(meta: AnswerMeta): string {
+  return meta.reportedModel ?? meta.model;
+}
+
+// Where the answering model changed from the previous answer: maps the position
+// to show a "switched" marker (before the question that got the new answer) to
+// that answer's meta.
+export function modelSwitches(messages: Message[]): Map<number, AnswerMeta> {
+  const out = new Map<number, AnswerMeta>();
+  let prev: string | null = null;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "assistant") continue;
+    const label = modelLabel(m.meta);
+    if (prev !== null && label !== prev) {
+      out.set(i > 0 && messages[i - 1].role === "user" ? i - 1 : i, m.meta);
+    }
+    prev = label;
+  }
+  return out;
+}
 
 // The [n] markers the model actually used in its answer.
 function citedIndices(answer: string): number[] {
@@ -108,9 +232,11 @@ function pickDefault(providers: ProviderInfo[], fallback: Selection): Selection 
 // Holds every chat (in memory, until reload), the model choice, and answer
 // settings, shared by the sidebar, both chat views, and the right rail.
 export function ChatProvider({ children }: { children: ReactNode }) {
-  const [conversations, setConversations] = useState<Conversation[]>([emptyChat("chat-1")]);
+  const [conversations, setConversations] = useState<Conversation[]>([
+    { id: "chat-1", title: "New chat", root: null },
+  ]);
   const [activeId, setActiveId] = useState("chat-1");
-  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ chatId: string; versionId: string } | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [modelsError, setModelsError] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -140,30 +266,30 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const active = conversations.find((c) => c.id === activeId) ?? conversations[0];
+  const messages = pathMessages(active.root);
 
-  function update(id: string, change: (c: Conversation) => Conversation) {
-    setConversations((cs) => cs.map((c) => (c.id === id ? change(c) : c)));
+  function makeId(prefix: string) {
+    return `${prefix}-${nextId.current++}`;
+  }
+
+  function updateRoot(chatId: string, change: (root: Turn | null) => Turn | null) {
+    setConversations((cs) => cs.map((c) => (c.id === chatId ? { ...c, root: change(c.root) } : c)));
   }
 
   function newChat() {
-    if (active.messages.length === 0) return; // already on an empty chat
-    const id = `chat-${nextId.current++}`;
-    setConversations((cs) => [emptyChat(id), ...cs]);
+    if (!active.root) return; // already on an empty chat
+    const id = makeId("chat");
+    setConversations((cs) => [{ id, title: "New chat", root: null }, ...cs]);
     setActiveId(id);
   }
 
-  async function send(raw: string) {
-    const question = raw.trim();
-    if (!question || loadingId) return;
-    const chatId = active.id; // answers land in the chat they were asked in
-
-    update(chatId, (c) => ({
-      ...c,
-      title: c.messages.length === 0 ? question.slice(0, 40) : c.title,
-      messages: [...c.messages, { role: "user", content: question }],
-    }));
-    setLoadingId(chatId);
+  // Sends one question and stores the answer on that exact version, even if
+  // the user switches chats or versions while waiting.
+  async function ask(chatId: string, versionId: string, question: string) {
+    setPending({ chatId, versionId });
     const started = performance.now();
+    const setReply = (reply: Reply, result: AskResult | null = null) =>
+      updateRoot(chatId, (r) => updateVersion(r, versionId, (v) => ({ ...v, reply, result })));
 
     try {
       const res = await fetch(`${API_URL}/ask`, {
@@ -178,49 +304,91 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       });
 
       if (!res.ok) {
-        const msg = await errorMessage(res);
-        update(chatId, (c) => ({ ...c, messages: [...c.messages, { role: "error", content: msg }] }));
+        setReply({ role: "error", content: await errorMessage(res) });
         return;
       }
 
       const data = await res.json();
       const cited = citedIndices(data.answer);
       const citations: Citation[] = data.citations ?? [];
-
-      update(chatId, (c) => ({
-        ...c,
-        messages: [
-          ...c.messages,
-          {
-            role: "assistant",
-            content: data.answer,
-            citations: citations.filter((x) => cited.includes(x.index)),
-          },
-        ],
-        lastResult: {
+      const meta: AnswerMeta = {
+        provider: data.provider ?? "unknown",
+        model: data.model ?? "unknown",
+        reportedModel: data.reported_model ?? null,
+        inputTokens: data.input_tokens ?? null,
+        outputTokens: data.output_tokens ?? null,
+        loadSeconds: data.load_seconds ?? null,
+        latencyMs: Math.round(performance.now() - started),
+      };
+      setReply(
+        {
+          role: "assistant",
+          content: data.answer,
+          citations: citations.filter((x) => cited.includes(x.index)),
+          meta,
+        },
+        {
           question,
           answer: data.answer,
           mode: data.mode,
-          provider: data.provider ?? "unknown",
-          model: data.model ?? "unknown",
+          meta,
           citations,
           passages: data.passages ?? [],
           trace: data.trace ?? [],
           cited,
-          latencyMs: Math.round(performance.now() - started),
-        },
-      }));
+        }
+      );
     } catch {
-      update(chatId, (c) => ({
-        ...c,
-        messages: [
-          ...c.messages,
-          { role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` },
-        ],
-      }));
+      setReply({ role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` });
     } finally {
-      setLoadingId(null);
+      setPending(null);
     }
+  }
+
+  async function send(raw: string) {
+    const question = raw.trim();
+    if (!question || pending) return;
+    const chatId = active.id;
+    const versionId = makeId("v");
+    const turn: Turn = {
+      id: makeId("t"),
+      versions: [{ id: versionId, question, reply: null, result: null, next: null }],
+      active: 0,
+    };
+    setConversations((cs) =>
+      cs.map((c) =>
+        c.id === chatId
+          ? { ...c, title: c.root ? c.title : question.slice(0, 40), root: appendTurn(c.root, turn) }
+          : c
+      )
+    );
+    await ask(chatId, versionId, question);
+  }
+
+  // Saves the edit as a new version of that question and asks it. Earlier
+  // versions, with everything below them, stay reachable with the arrows.
+  async function editQuestion(turnId: string, raw: string) {
+    const question = raw.trim();
+    if (!question || pending) return;
+    const chatId = active.id;
+    const versionId = makeId("v");
+    updateRoot(chatId, (r) =>
+      updateTurn(r, turnId, (t) => ({
+        ...t,
+        versions: [...t.versions, { id: versionId, question, reply: null, result: null, next: null }],
+        active: t.versions.length,
+      }))
+    );
+    await ask(chatId, versionId, question);
+  }
+
+  function switchVersion(turnId: string, delta: number) {
+    updateRoot(active.id, (r) =>
+      updateTurn(r, turnId, (t) => ({
+        ...t,
+        active: Math.min(t.versions.length - 1, Math.max(0, t.active + delta)),
+      }))
+    );
   }
 
   return (
@@ -228,10 +396,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       value={{
         conversations,
         activeId: active.id,
-        messages: active.messages,
-        lastResult: active.lastResult,
-        loading: loadingId === active.id,
-        busy: loadingId !== null,
+        activeTitle: active.title,
+        messages,
+        lastResult: latestResult(active.root),
+        loading:
+          pending?.chatId === active.id && messages.some((m) => m.versionId === pending.versionId),
+        busy: pending !== null,
         newChat,
         selectChat: setActiveId,
         providers,
@@ -245,6 +415,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         renderMarkdown,
         setRenderMarkdown,
         send,
+        editQuestion,
+        switchVersion,
       }}
     >
       {children}

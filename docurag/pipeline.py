@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 18 functions, and one main.
+P.S. File contains 5 sections, 19 functions, and one main.
 """
 
 
@@ -545,7 +545,7 @@ def retrieve_top_k(query: str, k: int = 5):
 
 
 # FUNCTION 16
-def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None):
+def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False):
     """
     Retrieves context, asks the LLM to answer using only that context, and returns citations.
 
@@ -553,10 +553,13 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None):
         query: The user's question.
         top_k: No. of chunks to retrieve as context (default: 5)
         llm_kwargs: Optional provider/model/key overrides passed to build_llm
+        with_meta: Also return what the provider reported about the call
+            (see response_meta). Off by default so existing callers keep working.
     
     Returns:
         A tuple (answer_text, citations, docs): the model's answer string, the numbered
-        citation list from docs_citations, and the retrieved chunks.
+        citation list from docs_citations, and the retrieved chunks. With
+        with_meta, a 4-tuple that adds the response_meta dictionary.
     """
 
     docs = retrieve_top_k(query, top_k)
@@ -594,6 +597,8 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None):
         answer_text = str(content)
 
     
+    if with_meta:
+        return answer_text, citations, docs, response_meta(resp)
     return answer_text, citations, docs
 
 
@@ -615,8 +620,43 @@ def display_page(metadata):
     return page + 1 if isinstance(page, int) else "unknown"
 
 
-# ___ SECTION 5: CLI HELPERS & MAIN ___
 # FUNCTION 18
+def response_meta(responses):
+    """
+    Collects what the provider itself reported about one or more model calls,
+    as proof of which model actually answered (not just which was requested).
+
+    Args:
+        responses: One AIMessage or a list of them (the agent makes several calls).
+
+    Returns:
+        A dict with reported_model (from the provider's response), input_tokens
+        and output_tokens (summed over calls), and load_seconds (Ollama only:
+        time spent loading the model into memory). Missing values are None.
+    """
+
+    if not isinstance(responses, (list, tuple)):
+        responses = [responses]
+
+    meta = {"reported_model": None, "input_tokens": None,
+            "output_tokens": None, "load_seconds": None}
+    for r in responses:
+        reported = getattr(r, "response_metadata", None) or {}
+        meta["reported_model"] = (reported.get("model_name") or reported.get("model")
+                                  or meta["reported_model"])
+        usage = getattr(r, "usage_metadata", None) or {}
+        for key in ("input_tokens", "output_tokens"):
+            if usage.get(key) is not None:
+                meta[key] = (meta[key] or 0) + usage[key]
+        if reported.get("load_duration") is not None: # nanoseconds
+            meta["load_seconds"] = round(
+                (meta["load_seconds"] or 0) + reported["load_duration"] / 1e9, 2)
+
+    return meta
+
+
+# ___ SECTION 5: CLI HELPERS & MAIN ___
+# FUNCTION 19
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).

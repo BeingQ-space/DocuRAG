@@ -98,6 +98,10 @@ class AskResponse(BaseModel):
     citations: List[Citation]
     passages: List[Passage]
     trace: List[TraceStep] = [] # empty in single-pass mode
+    reported_model: Optional[str] = None # as reported by the provider's own response
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    load_seconds: Optional[float] = None # Ollama only: time spent loading the model
 
 
 ########################################################################
@@ -253,12 +257,12 @@ def ask(req: AskRequest):
     
     try:
         if req.mode == "agentic":
-            answer, citations, docs, trace = agent.answer_with_agent(
-                req.question, req.top_k, _llm_kwargs(req)
+            answer, citations, docs, trace, meta = agent.answer_with_agent(
+                req.question, req.top_k, _llm_kwargs(req), with_meta=True
             )
         else:
-            answer, citations, docs = rag.answer_with_citations(
-                req.question, req.top_k, _llm_kwargs(req)
+            answer, citations, docs, meta = rag.answer_with_citations(
+                req.question, req.top_k, _llm_kwargs(req), with_meta=True
             )
             trace = []
     except Exception as e:
@@ -275,6 +279,7 @@ def ask(req: AskRequest):
         citations=[Citation(index=i, label=label) for i, label in citations],
         passages=_to_passages(docs),
         trace=_to_trace(trace),
+        **meta,
     )
 
 

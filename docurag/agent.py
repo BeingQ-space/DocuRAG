@@ -99,7 +99,7 @@ def _extract_text(response):
 
 # FUNCTION 3
 def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None, 
-                        max_iterations: int = MAX_ITERATIONS):
+                        max_iterations: int = MAX_ITERATIONS, with_meta: bool = False):
     """
     Runs the tool-calling loop where the model decides when to search and
     when to answer, and may search more than once.
@@ -109,9 +109,12 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
         top_k: Default k when the model's tool call omits it.
         llm_kwargs: Provider/model/key overrides for build_llm.
         max_iterations: Cap/limit on model<->tool round trips.
+        with_meta: Also return what the provider reported across all calls
+            (see rag.response_meta). Off by default so existing callers keep working.
     
     Returns:
-        A tuple (answer_text, citations, docs, trace).
+        A tuple (answer_text, citations, docs, trace). With with_meta, a
+        5-tuple that adds the response_meta dictionary.
     """
     
     llm = rag.build_llm(**(llm_kwargs or {}))
@@ -122,19 +125,22 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
     trace = [] # to store the execution steps, incl. model and tool calls
     all_docs = [] # to store all documents returned by searches
     seen = set() # to track duplicate passages returned by multiple searches
+    responses = [] # every model reply, for response_meta
 
     # run agent loop until stated limit
     for step in range(1, max_iterations + 1):
         response = llm_with_tools.invoke(messages) # get model's response using conv. history
         messages.append(response) 
+        responses.append(response) # kept for response_meta
 
         tool_calls = getattr(response, "tool_calls", None) or [] 
             # get model's tool calls, or empty list if there are none
 
         if not tool_calls:
             trace.append({"step": step, "type": "final_answer"}) # record that the final answer was produced
-            return _extract_text(response), rag.docs_citations(all_docs), all_docs, trace
-                # return answer, citations, docs, and execution trace
+            result = (_extract_text(response), rag.docs_citations(all_docs), all_docs, trace)
+                # answer, citations, docs, and execution trace
+            return (*result, rag.response_meta(responses)) if with_meta else result
         
         # tool execution: process each tool call
         for call in tool_calls:
@@ -181,5 +187,6 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
         "steps. Here is the most recent context retrieved, unverified:\n\n"
         + rag.format_retrieval_context(all_docs[-top_k:])
     )
-    return fallback, rag.docs_citations(all_docs), all_docs, trace
+    result = (fallback, rag.docs_citations(all_docs), all_docs, trace)
+    return (*result, rag.response_meta(responses)) if with_meta else result
         # returns fallback, citations, collected docs, and execution trace

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { useChat } from "./chat-context";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
+import { PROVIDER_LABEL, modelLabel, modelSwitches, useChat, type AnswerMeta } from "./chat-context";
 
 // Accepts the bare question or the form: ask "question"
 function parseCommand(raw: string): string {
@@ -24,6 +24,17 @@ function withMarkers(text: string) {
   );
 }
 
+// One console line with the provider-reported model, tokens, load time, and speed.
+function metaLine(meta: AnswerMeta): string {
+  const parts = [meta.reportedModel ?? `${meta.model} (requested)`];
+  if (meta.inputTokens !== null || meta.outputTokens !== null) {
+    parts.push(`${((meta.inputTokens ?? 0) + (meta.outputTokens ?? 0)).toLocaleString()} tokens`);
+  }
+  if (meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
+  parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
+  return `# ${parts.join(" · ")}`;
+}
+
 function Prompt() {
   return (
     <>
@@ -34,8 +45,15 @@ function Prompt() {
 }
 
 export function TerminalThread() {
-  const { messages, loading, busy, send } = useChat();
+  const { activeId, messages, loading, busy, send } = useChat();
   const [input, setInput] = useState("");
+  const endRef = useRef<HTMLDivElement>(null);
+  const switches = modelSwitches(messages);
+
+  // Keep the newest line in view.
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, loading, activeId]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -47,32 +65,44 @@ export function TerminalThread() {
 
   return (
     <>
-      <div className="glass flex flex-1 flex-col gap-1 overflow-y-auto rounded-2xl p-5 font-mono text-sm leading-7">
+      <div className="glass flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto rounded-2xl p-5 font-mono text-sm leading-7">
         {messages.length === 0 && (
           <div className="text-muted-foreground">No questions yet. Try: ask &quot;What does HIPAA cover?&quot;</div>
         )}
 
-        {messages.map((m, i) =>
-          m.role === "user" ? (
-            <div key={i}>
-              <Prompt />
-              ask &quot;{m.content}&quot;
-            </div>
-          ) : m.role === "error" ? (
-            <div key={i} className="text-red-500">
-              error: {m.content}
-            </div>
-          ) : (
-            <div key={i} className="mb-3">
-              <div className="whitespace-pre-wrap">{withMarkers(m.content)}</div>
-              {m.citations.map((c) => (
-                <div key={c.index} className="text-muted-foreground">
-                  [{c.index}] {c.label}
-                </div>
-              ))}
-            </div>
-          )
-        )}
+        {messages.map((m, i) => (
+          <Fragment key={`${m.role === "user" ? "q" : "a"}-${m.versionId}`}>
+            {switches.has(i) && (
+              <div className="text-accent">
+                # switched to {modelLabel(switches.get(i)!)} (
+                {PROVIDER_LABEL[switches.get(i)!.provider] ?? switches.get(i)!.provider})
+              </div>
+            )}
+            {m.role === "user" ? (
+              <div className="whitespace-pre-wrap">
+                <Prompt />
+                ask &quot;{m.content}&quot;
+                {m.versions > 1 && (
+                  <span className="text-muted-foreground">
+                    {"  "}# version {m.version}/{m.versions} (switch in Chat view)
+                  </span>
+                )}
+              </div>
+            ) : m.role === "error" ? (
+              <div className="text-red-500">error: {m.content}</div>
+            ) : (
+              <div className="mb-3">
+                <div className="whitespace-pre-wrap">{withMarkers(m.content)}</div>
+                {m.citations.map((c) => (
+                  <div key={c.index} className="text-muted-foreground">
+                    [{c.index}] {c.label}
+                  </div>
+                ))}
+                <div className="text-muted-foreground">{metaLine(m.meta)}</div>
+              </div>
+            )}
+          </Fragment>
+        ))}
 
         {loading && <div className="text-muted-foreground">searching documents ...</div>}
 
@@ -83,9 +113,10 @@ export function TerminalThread() {
             className="inline-block h-4 w-2 animate-pulse bg-accent align-text-bottom motion-reduce:animate-none"
           />
         </div>
+        <div ref={endRef} />
       </div>
 
-      <form onSubmit={handleSubmit} className="glass mt-auto flex gap-3 rounded-2xl p-3">
+      <form onSubmit={handleSubmit} className="glass flex gap-3 rounded-2xl p-3">
         <label htmlFor="term-q" className="sr-only">
           Ask a question
         </label>
