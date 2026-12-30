@@ -19,10 +19,12 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 5 classes, and 7 functions.
+P.S. File contains 3 sections, 5 classes, and 8 functions.
 """
 
 
+import importlib.util
+import os
 from typing import List, Literal, Optional
 
 from fastapi import FastAPI, HTTPException  # framework and error helper
@@ -181,6 +183,16 @@ app = FastAPI(
     version="0.1.0",
 )
 
+# Key-based providers the model picker can offer:
+# (provider key, LangChain package it needs, API key variable it reads)
+KEYED_PROVIDERS = [
+    ("anthropic", "langchain_anthropic", "ANTHROPIC_API_KEY"),
+    ("openai", "langchain_openai", "OPENAI_API_KEY"),
+    ("google", "langchain_google_genai", "GOOGLE_API_KEY"),
+    ("mistral", "langchain_mistralai", "MISTRAL_API_KEY"),
+    ("groq", "langchain_groq", "GROQ_API_KEY"),
+]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],  # the Next.js dev server
@@ -284,4 +296,63 @@ def ingest():
     return {
         "chunks_added": added,
         "index_ready": rag.chroma_collection_is_nonempty(),
+    }
+
+
+# FUNCTION 8
+@app.get("/models")
+def list_models():
+    """
+    Lists the LLM providers this server can answer with right now, for the
+    frontend's model picker.
+
+    A key-based provider is listed only if its LangChain package is installed,
+    and marked available only if its API key is set. Ollama is available when
+    its local server answers, and offers the models already pulled.
+
+    Returns:
+        The default provider/model and one entry per provider.
+    """
+
+    default_provider, default_model = rag.describe_active_model()
+    keyed = []
+    for provider, package, key_var in KEYED_PROVIDERS:
+        if importlib.util.find_spec(package) is None:
+            continue # not installed, nothing to offer
+        has_key = bool(os.environ.get(key_var))
+        keyed.append({
+            "provider": provider,
+            "available": has_key,
+            "models": [rag.PROVIDER_DEFAULT_MODEL[provider]],
+            "note": None if has_key else f"{key_var} not set",
+        })
+
+    try:
+        import ollama
+        listed = ollama.list()
+        items = getattr(listed, "models", None)
+        if items is None:
+            items = listed.get("models", [])
+        names = [
+            getattr(m, "model", None) or (m.get("name") if isinstance(m, dict) else None)
+            for m in items
+        ]
+        names = [n for n in names if n]
+        local = {
+            "provider": "ollama",
+            "available": bool(names),
+            "models": names,
+            "note": None if names else "No local models pulled yet",
+        }
+    except Exception:
+        local = {"provider": "ollama", "available": False, "models": [],
+                 "note": "Ollama isn't running"}
+
+    # Anthropic (the tested default) first, then Ollama, then the rest
+    providers = keyed[:1] + [local] + keyed[1:] if keyed and keyed[0]["provider"] == "anthropic" \
+        else [local] + keyed
+
+    return {
+        "default": {"provider": default_provider, "model": default_model},
+        "providers": providers,
     }

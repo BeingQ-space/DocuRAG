@@ -8,10 +8,28 @@ type Tab = (typeof TABS)[number];
 
 export function ActivityPanel() {
   const [tab, setTab] = useState<Tab>("Trace");
+  const [collapsed, setCollapsed] = useState(false);
   const { lastResult } = useChat();
 
+  if (collapsed) {
+    return (
+      <aside aria-label="Agent activity" className="flex w-16 flex-col items-center py-5 max-[680px]:hidden">
+        <button
+          type="button"
+          aria-label="Expand panel"
+          onClick={() => setCollapsed(false)}
+          className="glass flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M15 6l-6 6 6 6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </aside>
+    );
+  }
+
   return (
-    <aside aria-label="Agent activity" className="flex flex-col gap-5 p-5 max-[680px]:hidden">
+    <aside aria-label="Agent activity" className="flex w-[300px] flex-col gap-5 p-5 max-[680px]:hidden">
       <div className="flex items-start justify-between gap-2">
         <div role="tablist" aria-label="Activity view" className="flex flex-wrap gap-3">
           {TABS.map((t) => (
@@ -32,6 +50,7 @@ export function ActivityPanel() {
         <button
           type="button"
           aria-label="Collapse panel"
+          onClick={() => setCollapsed(true)}
           className="glass flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -146,10 +165,34 @@ function clampTopK(value: string): number {
 }
 
 function ControlsTab() {
-  const { topK, setTopK } = useChat();
+  const { topK, setTopK, renderMarkdown, setRenderMarkdown } = useChat();
+  const seg = "rounded-lg px-3 py-1.5 text-sm font-semibold";
+  const on = "bg-accent text-white dark:text-[#0B1220]";
 
   return (
     <div className="flex flex-col gap-4 text-sm">
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground">Answer formatting</span>
+        <div role="group" aria-label="Answer formatting" className="glass inline-flex w-fit rounded-xl p-0.5">
+          <button
+            type="button"
+            aria-pressed={renderMarkdown}
+            onClick={() => setRenderMarkdown(true)}
+            className={`${seg} ${renderMarkdown ? on : "text-muted-foreground"}`}
+          >
+            Markdown
+          </button>
+          <button
+            type="button"
+            aria-pressed={!renderMarkdown}
+            onClick={() => setRenderMarkdown(false)}
+            className={`${seg} ${!renderMarkdown ? on : "text-muted-foreground"}`}
+          >
+            Plain text
+          </button>
+        </div>
+      </div>
+
       <div className="flex flex-col gap-1.5">
         <span className="text-muted-foreground">Passages per search</span>
         <div className="flex items-center gap-3">

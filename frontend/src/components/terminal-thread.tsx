@@ -34,13 +34,13 @@ function Prompt() {
 }
 
 export function TerminalThread() {
-  const { messages, loading, send } = useChat();
+  const { messages, loading, busy, send } = useChat();
   const [input, setInput] = useState("");
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const q = parseCommand(input);
-    if (!q || loading) return;
+    if (!q || busy) return;
     void send(q);
     setInput("");
   }
@@ -99,7 +99,7 @@ export function TerminalThread() {
         />
         <button
           type="submit"
-          disabled={loading}
+          disabled={busy}
           className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-white disabled:opacity-50 dark:text-[#0B1220]"
         >
           Run
