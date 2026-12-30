@@ -8,8 +8,7 @@ type Tab = (typeof TABS)[number];
 
 export function ActivityPanel() {
   const [tab, setTab] = useState<Tab>("Trace");
-  const [collapsed, setCollapsed] = useState(false);
-  const { lastResult } = useChat();
+  const { lastResult, railCollapsed: collapsed, setRailCollapsed } = useChat();
   const fade = `transition-opacity duration-200 motion-reduce:transition-none ${
     collapsed ? "pointer-events-none opacity-0" : "opacity-100"
   }`;
@@ -28,7 +27,7 @@ export function ActivityPanel() {
             type="button"
             aria-label={collapsed ? "Expand panel" : "Collapse panel"}
             aria-expanded={!collapsed}
-            onClick={() => setCollapsed((c) => !c)}
+            onClick={() => setRailCollapsed(!collapsed)}
             className="glass flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition active:scale-95"
           >
             <svg

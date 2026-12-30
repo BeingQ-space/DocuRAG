@@ -1,6 +1,15 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { createMemoryStore, createPersistentStore, type SaveStatus } from "./chat-store";
 
 export type Citation = { index: number; label: string };
 export type Passage = { index: number; source: string; page: string; text: string };
@@ -102,6 +111,8 @@ export type ProviderInfo = {
 
 export type Selection = { provider: string; model: string };
 
+export type View = "chat" | "terminal";
+
 type ChatState = {
   conversations: Conversation[];
   activeId: string;
@@ -112,6 +123,14 @@ type ChatState = {
   busy: boolean; // any chat is waiting (one request at a time)
   newChat: () => void;
   selectChat: (id: string) => void;
+  deleteChat: (id: string) => void;
+  saveStatus: SaveStatus; // whether chats could be saved in the browser
+  view: View;
+  setView: (value: View) => void;
+  sidebarCollapsed: boolean;
+  setSidebarCollapsed: (value: boolean) => void;
+  railCollapsed: boolean;
+  setRailCollapsed: (value: boolean) => void;
   providers: ProviderInfo[] | null;
   modelsError: boolean;
   selection: Selection | null;
@@ -341,23 +360,155 @@ function pickDefault(providers: ProviderInfo[], fallback: Selection): Selection 
   return first ? { provider: first.provider, model: first.models[0] } : fallback;
 }
 
-// Holds every chat (in memory, until reload), the model choice, and answer
+function isUsable(sel: Selection | null, providers: ProviderInfo[]): sel is Selection {
+  return !!sel && providers.some((p) => p.provider === sel.provider && p.available && p.models.includes(sel.model));
+}
+
+// ---------- saving in the browser ----------
+
+type SavedChats = { v: 1; conversations: Conversation[]; activeId: string };
+
+type Settings = {
+  agentic: boolean;
+  topK: number;
+  renderMarkdown: boolean;
+  memory: boolean;
+  selection: Selection | null;
+  view: View;
+  sidebarCollapsed: boolean;
+  railCollapsed: boolean;
+};
+
+const DEFAULT_CHATS: SavedChats = {
+  v: 1,
+  conversations: [{ id: "chat-1", title: "New chat", root: null }],
+  activeId: "chat-1",
+};
+
+const DEFAULT_SETTINGS: Settings = {
+  agentic: false,
+  topK: 5,
+  renderMarkdown: true,
+  memory: true,
+  selection: null,
+  view: "chat",
+  sidebarCollapsed: false,
+  railCollapsed: false,
+};
+
+// Answers still pending when the page closed can never arrive; say so.
+function markInterrupted(turn: Turn | null): Turn | null {
+  if (!turn) return null;
+  return {
+    ...turn,
+    versions: turn.versions.map((v) => ({
+      ...v,
+      memory: v.memory ?? true,
+      reply: v.reply ?? { role: "error", content: "Interrupted: the page was closed or reloaded before the answer arrived." },
+      next: markInterrupted(v.next),
+    })),
+  };
+}
+
+// Checks saved chats before using them; anything unexpected means start fresh.
+export function reviveChats(raw: unknown): SavedChats | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<SavedChats>;
+  if (r.v !== 1 || !Array.isArray(r.conversations) || r.conversations.length === 0) return null;
+  const valid = r.conversations.every(
+    (c) => c && typeof c.id === "string" && typeof c.title === "string" && (c.root === null || typeof c.root === "object")
+  );
+  if (!valid) return null;
+  const conversations = r.conversations.map((c) => ({ ...c, root: markInterrupted(c.root) }));
+  const activeId = conversations.some((c) => c.id === r.activeId) ? (r.activeId as string) : conversations[0].id;
+  return { v: 1, conversations, activeId };
+}
+
+// When storage is full: drop retrieved passage texts outside the open chat.
+export function shrinkChats(saved: SavedChats): SavedChats {
+  const strip = (turn: Turn | null): Turn | null =>
+    turn && {
+      ...turn,
+      versions: turn.versions.map((v) => ({
+        ...v,
+        result: v.result && { ...v.result, passages: v.result.passages.map((p) => ({ ...p, text: "" })) },
+        next: strip(v.next),
+      })),
+    };
+  return {
+    ...saved,
+    conversations: saved.conversations.map((c) => (c.id === saved.activeId ? c : { ...c, root: strip(c.root) })),
+  };
+}
+
+// Keeps known settings with the right types; anything else falls back to defaults.
+export function reviveSettings(raw: unknown): Settings | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<Settings>;
+  const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
+  const sel = r.selection;
+  return {
+    agentic: bool(r.agentic, DEFAULT_SETTINGS.agentic),
+    topK: typeof r.topK === "number" && r.topK >= 1 && r.topK <= 10 ? Math.round(r.topK) : DEFAULT_SETTINGS.topK,
+    renderMarkdown: bool(r.renderMarkdown, DEFAULT_SETTINGS.renderMarkdown),
+    memory: bool(r.memory, DEFAULT_SETTINGS.memory),
+    selection: sel && typeof sel.provider === "string" && typeof sel.model === "string" ? sel : null,
+    view: r.view === "terminal" ? "terminal" : "chat",
+    sidebarCollapsed: bool(r.sidebarCollapsed, DEFAULT_SETTINGS.sidebarCollapsed),
+    railCollapsed: bool(r.railCollapsed, DEFAULT_SETTINGS.railCollapsed),
+  };
+}
+
+const saveStatusStore = createMemoryStore<SaveStatus>("ok");
+const chatStore = createPersistentStore<SavedChats>("docurag.chats.v1", DEFAULT_CHATS, {
+  revive: reviveChats,
+  shrink: shrinkChats,
+  onSave: (status) => saveStatusStore.set(status),
+});
+const settingsStore = createPersistentStore<Settings>("docurag.settings.v1", DEFAULT_SETTINGS, {
+  revive: reviveSettings,
+});
+
+// Unique across reloads, so new ids never collide with saved ones.
+function makeId(prefix: string) {
+  const unique =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${unique}`;
+}
+
+// Holds every chat (saved in this browser), the model choice, and answer
 // settings, shared by the sidebar, both chat views, and the right rail.
 export function ChatProvider({ children }: { children: ReactNode }) {
-  const [conversations, setConversations] = useState<Conversation[]>([
-    { id: "chat-1", title: "New chat", root: null },
-  ]);
-  const [activeId, setActiveId] = useState("chat-1");
+  const saved = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot, chatStore.getServerSnapshot);
+  const settings = useSyncExternalStore(
+    settingsStore.subscribe,
+    settingsStore.getSnapshot,
+    settingsStore.getServerSnapshot
+  );
+  const saveStatus = useSyncExternalStore(
+    saveStatusStore.subscribe,
+    saveStatusStore.getSnapshot,
+    saveStatusStore.getServerSnapshot
+  );
+  const { conversations, activeId } = saved;
+  const { selection, agentic, topK, renderMarkdown, memory } = settings;
   const [pending, setPending] = useState<{ chatId: string; versionId: string } | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [modelsError, setModelsError] = useState(false);
-  const [selection, setSelection] = useState<Selection | null>(null);
-  const [agentic, setAgentic] = useState(false);
-  const [topK, setTopK] = useState(5);
-  const [renderMarkdown, setRenderMarkdown] = useState(true);
-  const [memory, setMemory] = useState(true);
   const [focus, setFocus] = useState<Focus | null>(null);
-  const nextId = useRef(2);
+  const nonce = useRef(1);
+
+  function setConversations(change: (cs: Conversation[]) => Conversation[]) {
+    chatStore.set((s) => ({ ...s, conversations: change(s.conversations) }));
+  }
+  function setActiveId(id: string) {
+    chatStore.set((s) => ({ ...s, activeId: id }));
+  }
+  function setSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+    settingsStore.set((s) => ({ ...s, [key]: value }));
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -368,7 +519,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const data = await res.json();
         if (cancelled) return;
         setProviders(data.providers);
-        setSelection((current) => current ?? pickDefault(data.providers, data.default));
+        // Keep a saved choice only if that model can still answer.
+        settingsStore.set((s) => ({
+          ...s,
+          selection: isUsable(s.selection, data.providers) ? s.selection : pickDefault(data.providers, data.default),
+        }));
       } catch {
         if (!cancelled) setModelsError(true);
       }
@@ -382,10 +537,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const active = conversations.find((c) => c.id === activeId) ?? conversations[0];
   const messages = pathMessages(active.root);
 
-  function makeId(prefix: string) {
-    return `${prefix}-${nextId.current++}`;
-  }
-
   function updateRoot(chatId: string, change: (root: Turn | null) => Turn | null) {
     setConversations((cs) => cs.map((c) => (c.id === chatId ? { ...c, root: change(c.root) } : c)));
   }
@@ -393,8 +544,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   function newChat() {
     if (!active.root) return; // already on an empty chat
     const id = makeId("chat");
-    setConversations((cs) => [{ id, title: "New chat", root: null }, ...cs]);
-    setActiveId(id);
+    chatStore.set((s) => ({ ...s, conversations: [{ id, title: "New chat", root: null }, ...s.conversations], activeId: id }));
+  }
+
+  function deleteChat(id: string) {
+    chatStore.set((s) => {
+      const rest = s.conversations.filter((c) => c.id !== id);
+      if (rest.length === 0) {
+        const fresh = { id: makeId("chat"), title: "New chat", root: null };
+        return { ...s, conversations: [fresh], activeId: fresh.id };
+      }
+      return { ...s, conversations: rest, activeId: s.activeId === id ? rest[0].id : s.activeId };
+    });
   }
 
   // Sends one question and stores the answer on that exact version, even if
@@ -507,9 +668,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   function reveal(chatId: string, versionId: string, role: "question" | "answer") {
     setActiveId(chatId);
     updateRoot(chatId, (r) => activateVersion(r, versionId));
-    const nonce = nextId.current++;
-    setFocus({ versionId, role, nonce });
-    setTimeout(() => setFocus((f) => (f?.nonce === nonce ? null : f)), 2500);
+    const id = nonce.current++;
+    setFocus({ versionId, role, nonce: id });
+    setTimeout(() => setFocus((f) => (f?.nonce === id ? null : f)), 2500);
   }
 
   function switchVersion(turnId: string, delta: number) {
@@ -534,18 +695,26 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         busy: pending !== null,
         newChat,
         selectChat: setActiveId,
+        deleteChat,
+        saveStatus,
+        view: settings.view,
+        setView: (v) => setSetting("view", v),
+        sidebarCollapsed: settings.sidebarCollapsed,
+        setSidebarCollapsed: (v) => setSetting("sidebarCollapsed", v),
+        railCollapsed: settings.railCollapsed,
+        setRailCollapsed: (v) => setSetting("railCollapsed", v),
         providers,
         modelsError,
         selection,
-        setSelection,
+        setSelection: (v) => setSetting("selection", v),
         agentic,
-        setAgentic,
+        setAgentic: (v) => setSetting("agentic", v),
         topK,
-        setTopK,
+        setTopK: (v) => setSetting("topK", v),
         renderMarkdown,
-        setRenderMarkdown,
+        setRenderMarkdown: (v) => setSetting("renderMarkdown", v),
         memory,
-        setMemory,
+        setMemory: (v) => setSetting("memory", v),
         focus,
         reveal,
         send,
