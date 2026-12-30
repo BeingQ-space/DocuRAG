@@ -1,4 +1,4 @@
-import { PROVIDER_LABEL, modelLabel, modelSwitches, type AnswerMeta, type Message } from "./chat-context";
+import { PROVIDER_LABEL, memorySwitches, modelLabel, modelSwitches, type AnswerMeta, type Message } from "./chat-context";
 
 export type TranscriptFormat = "markdown" | "plain";
 
@@ -42,6 +42,7 @@ export function buildTranscript(
   const md = format === "markdown";
   const text = (s: string) => (md ? s : stripMarkdown(s));
   const switches = modelSwitches(messages);
+  const memoryChanges = memorySwitches(messages);
   const lines: string[] = [md ? `# ${title}` : title, `Exported from DocuRAG, ${when.toLocaleString()}`];
   let seenQuestion = false;
 
@@ -55,6 +56,10 @@ export function buildTranscript(
       const label = `Switched to ${modelLabel(sw)} (${PROVIDER_LABEL[sw.provider] ?? sw.provider})`;
       lines.push("", md ? `*${label}*` : `--- ${label} ---`);
     }
+    if (memoryChanges.has(i)) {
+      const label = `Conversation memory turned ${memoryChanges.get(i) ? "on" : "off"}`;
+      lines.push("", md ? `*${label}*` : `--- ${label} ---`);
+    }
     if (m.role === "user") {
       const version = m.versions > 1 ? ` (version ${m.version} of ${m.versions})` : "";
       lines.push("", md ? `**You**${version}:` : `You${version}:`, text(m.content));
@@ -62,6 +67,10 @@ export function buildTranscript(
       lines.push("", md ? `**Error:** ${m.content}` : `Error: ${m.content}`);
     } else {
       lines.push("", md ? `**DocuRAG** · ${metaText(m.meta)}` : `DocuRAG (${metaText(m.meta)}):`, text(m.content));
+      if (m.unknownCitations.length > 0) {
+        const note = `Note: cites ${m.unknownCitations.map((n) => `[${n}]`).join(", ")}, not among the retrieved passages.`;
+        lines.push("", md ? `*${note}*` : note);
+      }
       if (m.citations.length > 0) {
         lines.push("", "Sources:");
         for (const c of m.citations) lines.push(md ? `- [${c.index}] ${c.label}` : `[${c.index}] ${c.label}`);

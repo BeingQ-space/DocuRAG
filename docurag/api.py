@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 5 classes, and 8 functions.
+P.S. File contains 3 sections, 6 classes, and 8 functions.
 """
 
 
@@ -38,6 +38,14 @@ from . import pipeline as rag
 ########################################################################
 # ___ SECTION 1: SCHEMAS ___
 # CLASS 1
+class HistoryTurn(BaseModel):
+    """One earlier question and its answer, from the same conversation branch."""
+
+    question: str
+    answer: str
+
+
+# CLASS 2
 class AskRequest(BaseModel):
     """Body for POST/ask."""
 
@@ -56,9 +64,14 @@ class AskRequest(BaseModel):
         description="Model name override. Remove line to use server default.", 
         examples=["claude-sonnet-5"],
         )
+    history: List[HistoryTurn] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Earlier question/answer pairs from this conversation branch, oldest first.",
+        )
 
 
-# CLASS 2
+# CLASS 3
 class Citation(BaseModel):
     """One numbered source reference."""
 
@@ -66,7 +79,7 @@ class Citation(BaseModel):
     label: str
 
 
-# CLASS 3
+# CLASS 4
 class Passage(BaseModel):
     """One retrieved passage with its provennace."""
 
@@ -76,7 +89,7 @@ class Passage(BaseModel):
     text: str
 
 
-# CLASS 4
+# CLASS 5
 class TraceStep(BaseModel):
     """One decision the agent made."""
 
@@ -87,7 +100,7 @@ class TraceStep(BaseModel):
     k: Optional[int] = None
 
 
-# CLASS 5
+# CLASS 6
 class AskResponse(BaseModel):
     """Body returned by POST /ask."""
 
@@ -102,6 +115,7 @@ class AskResponse(BaseModel):
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
     load_seconds: Optional[float] = None # Ollama only: time spent loading the model
+    search_query: Optional[str] = None # single-pass follow-ups: the rewritten search query
 
 
 ########################################################################
@@ -255,14 +269,16 @@ def ask(req: AskRequest):
             detail="No documents are indexed. Add PDFs and ingest before asking.",
         )
     
+    history = [(t.question, t.answer) for t in req.history]
+
     try:
         if req.mode == "agentic":
             answer, citations, docs, trace, meta = agent.answer_with_agent(
-                req.question, req.top_k, _llm_kwargs(req), with_meta=True
+                req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history
             )
         else:
             answer, citations, docs, meta = rag.answer_with_citations(
-                req.question, req.top_k, _llm_kwargs(req), with_meta=True
+                req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history
             )
             trace = []
     except Exception as e:

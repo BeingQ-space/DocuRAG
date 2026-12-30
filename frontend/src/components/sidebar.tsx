@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { PROVIDER_LABEL, useChat } from "./chat-context";
+import { useEffect, useRef, useState } from "react";
+import { PROVIDER_LABEL, searchConversations, useChat, type SearchHit } from "./chat-context";
 
 function PlusIcon() {
   return (
@@ -11,6 +11,36 @@ function PlusIcon() {
   );
 }
 
+
+function SearchIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M16 16l4.5 4.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+// One search result: chat, whether it's a question or answer, and the match in context.
+function Hit({ hit, onOpen }: { hit: SearchHit; onOpen: () => void }) {
+  const { snippet, matchAt, matchLength } = hit;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="w-full rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:bg-accent/10"
+    >
+      <span className="block truncate text-xs text-muted-foreground">
+        {hit.chatTitle} · {hit.role === "question" ? "You" : "Answer"}
+      </span>
+      <span className="mt-0.5 block text-sm">
+        {snippet.slice(0, matchAt)}
+        <mark className="rounded bg-accent/30 px-0.5 text-foreground">{snippet.slice(matchAt, matchAt + matchLength)}</mark>
+        {snippet.slice(matchAt + matchLength)}
+      </span>
+    </button>
+  );
+}
 
 function ModelPicker() {
   const { providers, modelsError, selection, setSelection } = useChat();
@@ -65,8 +95,22 @@ function ModelPicker() {
 }
 
 export function Sidebar() {
-  const { conversations, activeId, newChat, selectChat } = useChat();
+  const { conversations, activeId, newChat, selectChat, reveal } = useChat();
   const [collapsed, setCollapsed] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const hits = searching ? searchConversations(conversations, query) : [];
+
+  // Put the cursor in the search box when it opens.
+  useEffect(() => {
+    if (searching) searchRef.current?.focus();
+  }, [searching]);
+
+  function closeSearch() {
+    setSearching(false);
+    setQuery("");
+  }
   const fade = `transition-opacity duration-200 motion-reduce:transition-none ${
     collapsed ? "pointer-events-none opacity-0" : "opacity-100"
   }`;
@@ -110,8 +154,60 @@ export function Sidebar() {
             <PlusIcon />
             New chat
           </button>
+          <button
+            type="button"
+            aria-label={searching ? "Close search" : "Search chats"}
+            aria-pressed={searching}
+            title="Search chats"
+            onClick={() => (searching ? closeSearch() : setSearching(true))}
+            inert={collapsed}
+            className={`glass flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg active:scale-95 ${
+              searching ? "text-accent" : "text-muted-foreground"
+            } ${fade}`}
+          >
+            <SearchIcon />
+          </button>
         </div>
 
+        {searching && (
+          <div inert={collapsed} className={`animate-fade-up motion-reduce:animate-none ${fade}`}>
+            <label htmlFor="chat-search" className="sr-only">
+              Search all chats
+            </label>
+            <input
+              id="chat-search"
+              ref={searchRef}
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && closeSearch()}
+              placeholder="Search all chats..."
+              className="glass w-full rounded-lg px-3 py-2 text-sm outline-none"
+            />
+          </div>
+        )}
+
+        {searching ? (
+          <div
+            inert={collapsed}
+            aria-live="polite"
+            className={`flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto ${fade}`}
+          >
+            {query.trim().length < 2 ? (
+              <p className="px-3 text-xs text-muted-foreground">Type at least 2 characters.</p>
+            ) : hits.length === 0 ? (
+              <p className="px-3 text-xs text-muted-foreground">No matches in any chat.</p>
+            ) : (
+              hits.map((h) => (
+                <Hit
+                  key={`${h.versionId}-${h.role}`}
+                  hit={h}
+                  onOpen={() => reveal(h.chatId, h.versionId, h.role)}
+                />
+              ))
+            )}
+          </div>
+        ) : (
         <ul inert={collapsed} className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto text-sm ${fade}`}>
           {conversations.map((c) => (
             <li key={c.id}>
@@ -128,6 +224,7 @@ export function Sidebar() {
             </li>
           ))}
         </ul>
+        )}
 
         <div inert={collapsed} className={`mt-auto ${fade}`}>
           <h2 className="mb-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">Model</h2>
@@ -146,6 +243,20 @@ export function Sidebar() {
         }`}
       >
         <PlusIcon />
+      </button>
+      <button
+        type="button"
+        aria-label="Search chats"
+        onClick={() => {
+          setCollapsed(false);
+          setSearching(true);
+        }}
+        inert={!collapsed}
+        className={`glass absolute left-2.5 top-[8.25rem] flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground transition duration-200 active:scale-95 motion-reduce:transition-none ${
+          collapsed ? "opacity-100" : "pointer-events-none opacity-0"
+        }`}
+      >
+        <SearchIcon />
       </button>
     </aside>
   );

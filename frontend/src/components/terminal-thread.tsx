@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
-import { PROVIDER_LABEL, modelLabel, modelSwitches, useChat, type AnswerMeta } from "./chat-context";
+import { PROVIDER_LABEL, memorySwitches, modelLabel, modelSwitches, useChat, type AnswerMeta } from "./chat-context";
 
 // Accepts the bare question or the form: ask "question"
 function parseCommand(raw: string): string {
@@ -45,15 +45,25 @@ function Prompt() {
 }
 
 export function TerminalThread() {
-  const { activeId, messages, loading, busy, send } = useChat();
+  const { activeId, messages, loading, busy, focus, send } = useChat();
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   const switches = modelSwitches(messages);
+  const memoryChanges = memorySwitches(messages);
 
   // Keep the newest line in view.
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, loading, activeId]);
+
+  // Scroll to a search hit (runs after the effect above, so it wins).
+  useEffect(() => {
+    if (!focus) return;
+    document.getElementById(`${focus.role === "question" ? "q" : "a"}-${focus.versionId}`)?.scrollIntoView({ block: "center" });
+  }, [focus]);
+
+  const glow = (role: "question" | "answer", versionId: string) =>
+    focus?.versionId === versionId && focus.role === role ? "bg-accent/15" : "";
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -78,8 +88,11 @@ export function TerminalThread() {
                 {PROVIDER_LABEL[switches.get(i)!.provider] ?? switches.get(i)!.provider})
               </div>
             )}
+            {memoryChanges.has(i) && (
+              <div className="text-accent"># memory turned {memoryChanges.get(i) ? "on" : "off"}</div>
+            )}
             {m.role === "user" ? (
-              <div className="whitespace-pre-wrap">
+              <div id={`q-${m.versionId}`} className={`whitespace-pre-wrap rounded transition-colors duration-300 ${glow("question", m.versionId)}`}>
                 <Prompt />
                 ask &quot;{m.content}&quot;
                 {m.versions > 1 && (
@@ -91,13 +104,18 @@ export function TerminalThread() {
             ) : m.role === "error" ? (
               <div className="text-red-500">error: {m.content}</div>
             ) : (
-              <div className="mb-3">
+              <div id={`a-${m.versionId}`} className={`mb-3 rounded transition-colors duration-300 ${glow("answer", m.versionId)}`}>
                 <div className="whitespace-pre-wrap">{withMarkers(m.content)}</div>
                 {m.citations.map((c) => (
                   <div key={c.index} className="text-muted-foreground">
                     [{c.index}] {c.label}
                   </div>
                 ))}
+                {m.unknownCitations.length > 0 && (
+                  <div className="text-amber-600 dark:text-amber-400">
+                    # warning: cites {m.unknownCitations.map((n) => `[${n}]`).join(", ")}, not among the retrieved passages
+                  </div>
+                )}
                 <div className="text-muted-foreground">{metaLine(m.meta)}</div>
               </div>
             )}

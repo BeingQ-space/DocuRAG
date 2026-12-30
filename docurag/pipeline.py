@@ -22,13 +22,14 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 19 functions, and one main.
+P.S. File contains 5 sections, 21 functions, and one main.
 """
 
 
 import hashlib
 import json
 import os
+import re
 import urllib.request
 from pathlib import Path
 from typing import Dict, List
@@ -38,7 +39,8 @@ from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_ollama import ChatOllama
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -54,6 +56,9 @@ MANIFEST_PATH = PDF_PATH / "manifest.json"
 
 CHUNK_SIZE = 500
 CHUNK_OVERLAP = 50
+
+HISTORY_TURNS = 6 # earlier question/answer pairs sent to the model, at most
+HISTORY_CHARS = 1500 # longer earlier answers are trimmed to this
 
 EMBEDDING_BACKEND = os.environ.get("EMBEDDING_BACKEND", "onnx")
     # "onnx" (fastembed, default, no PyTorch needed) or
@@ -545,7 +550,8 @@ def retrieve_top_k(query: str, k: int = 5):
 
 
 # FUNCTION 16
-def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False):
+def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False,
+                          history=None):
     """
     Retrieves context, asks the LLM to answer using only that context, and returns citations.
 
@@ -555,6 +561,9 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         llm_kwargs: Optional provider/model/key overrides passed to build_llm
         with_meta: Also return what the provider reported about the call
             (see response_meta). Off by default so existing callers keep working.
+        history: Optional earlier (question, answer) pairs from this conversation,
+            oldest first. When given, a follow-up is first rewritten into a
+            standalone search query, and the model sees the earlier turns.
     
     Returns:
         A tuple (answer_text, citations, docs): the model's answer string, the numbered
@@ -562,11 +571,16 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         with_meta, a 4-tuple that adds the response_meta dictionary.
     """
 
-    docs = retrieve_top_k(query, top_k)
+    llm = build_llm(**(llm_kwargs or {}))
+    calls = [] # every model reply, for response_meta
+    search_query = query
+    if history:
+        search_query, rewrite = condense_question(llm, history, query)
+        calls.append(rewrite)
+
+    docs = retrieve_top_k(search_query, top_k)
     context = format_retrieval_context(docs)
     citations = docs_citations(docs)
-
-    llm = build_llm(**(llm_kwargs or {}))
 
     prompt = ChatPromptTemplate.from_messages(messages=[
         ("system",
@@ -576,13 +590,17 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         "context item, cite it inline with that item's number in square brackets, "
         "e.g. [1] or [2]. Use the actual number, never the literal letter n. "
         "Do not include the source filename or page in your answer text; just the "
-        "bracketed number. Do not cite sources you don't/didn't use."),
+        "bracketed number. Do not cite sources you don't/didn't use. "
+        "Earlier turns of the conversation may come first so you can follow up on "
+        "them; still answer only from the numbered context below."),
+        MessagesPlaceholder("history", optional=True),
         ("user",
         "Question: {question}\n\nContext:\n{context}\n\nAnswer:")
     ])
 
     chain = prompt | llm
-    resp = chain.invoke({"question": query, "context": context})
+    resp = chain.invoke({"question": query, "context": context,
+                         "history": history_messages(history)})
 
     content = getattr(resp, "content", str(resp))
     if isinstance(content, list):   # some models return content blocks
@@ -598,7 +616,9 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
 
     
     if with_meta:
-        return answer_text, citations, docs, response_meta(resp)
+        meta = response_meta(calls + [resp])
+        meta["search_query"] = search_query if history else None
+        return answer_text, citations, docs, meta
     return answer_text, citations, docs
 
 
@@ -655,8 +675,70 @@ def response_meta(responses):
     return meta
 
 
-# ___ SECTION 5: CLI HELPERS & MAIN ___
 # FUNCTION 19
+def history_messages(history):
+    """
+    Turns earlier (question, answer) pairs into chat messages for the model.
+
+    Keeps the last HISTORY_TURNS pairs, trims long answers to HISTORY_CHARS, and
+    removes their [n] citation markers, which point at an earlier search's
+    passages and would clash with the new numbering.
+
+    Args:
+        history: (question, answer) pairs, oldest first, or None.
+
+    Returns:
+        A list of HumanMessage/AIMessage objects (empty without history).
+    """
+
+    msgs = []
+    for question, answer in (history or [])[-HISTORY_TURNS:]:
+        answer = re.sub(r"\[\d+\]", "", answer or "").strip()
+        if len(answer) > HISTORY_CHARS:
+            answer = answer[:HISTORY_CHARS].rstrip() + " ..."
+        msgs.append(HumanMessage(content=question))
+        msgs.append(AIMessage(content=answer))
+
+    return msgs
+
+
+# FUNCTION 20
+def condense_question(llm, history, question):
+    """
+    Rewrites a follow-up (e.g. "turn that into bullet points") into a standalone
+    search query, so retrieval looks for what the user actually means.
+
+    Args:
+        llm: The chat model to ask.
+        history: Earlier (question, answer) pairs, oldest first.
+        question: The user's latest message.
+
+    Returns:
+        A tuple (query, response): the rewritten query (the original question
+        if the reply is empty) and the model's raw reply, for response_meta.
+    """
+
+    resp = llm.invoke([
+        SystemMessage(content=(
+            "Rewrite the user's latest message as one standalone search query for a "
+            "document search. Use the conversation so far to resolve references such "
+            "as 'that', 'it', or 'what you just said'. Reply with only the query.")),
+        *history_messages(history),
+        HumanMessage(content=question),
+    ])
+
+    content = getattr(resp, "content", "")
+    if isinstance(content, list): # some models return content blocks
+        content = "".join(b.get("text", "") if isinstance(b, dict) else getattr(b, "text", "")
+                          for b in content)
+    lines = str(content).strip().splitlines()
+    query = lines[0].strip().strip('"').strip() if lines else ""
+
+    return (query or question), resp
+
+
+# ___ SECTION 5: CLI HELPERS & MAIN ___
+# FUNCTION 21
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).
