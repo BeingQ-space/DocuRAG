@@ -6,6 +6,9 @@
 
 A private, locally-run web application that answers questions about your own collection of PDF documents (of any domain) and backs every answer with inline citations to the exact source passages it used.
 
+> [!NOTE]
+> DocuRAG is a personal project under active development and isn't intended for professional use. See the [disclaimer](#disclaimer).
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark.png">
@@ -21,7 +24,7 @@ Language models don't know what's in your private documents, and when they don't
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/media/app-chat.png" alt="Chat with a cited answer and a citation check note"><br><sub><b>Chat.</b> Cited answers, the passages behind them, and a check that flags weak or missing support.</sub></td>
+    <td width="50%"><img src="docs/media/app-terminal.png" alt="Terminal view: the conversation as a command-line log with model, tokens, and timing under each answer"><br><sub><b>Terminal.</b> The same chat as a command-line log, with citation checks and the model, tokens, and timing of every answer.</sub></td>
     <td width="50%"><img src="docs/media/app-documents.png" alt="Documents page with upload area and index status per PDF"><br><sub><b>Documents.</b> Drop in PDFs and see what's indexed, changed, or missing.</sub></td>
   </tr>
   <tr>
@@ -207,6 +210,14 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 - **Uploads index inside the request.** Large PDFs can take a while, with no progress bar.
 - **Docker covers the API and Gradio, not the web app,** and using an Ollama server on the host from inside a container needs network setup that hasn't been tested yet.
 - **PDF-only, text-only.** Other formats (DOCX, HTML, plain text) aren't ingested, and scanned image-only PDFs aren't read (no OCR).
+
+## Disclaimer
+DocuRAG is a personal project built for learning and experimentation, and it still has a long way to go. It isn't intended for professional, clinical, legal, financial, or other high-stakes use.
+
+- **Answers can be wrong, even when they cite a source.** Citations and the citation check help you verify claims; they don't guarantee them. Check anything important against the original document.
+- **Nothing here is professional advice.** The sample documents cover health, privacy law, taxes, and estate planning, but DocuRAG's answers are not medical, legal, tax, or financial advice.
+- **Cloud models see what you send.** With a local model, nothing leaves your machine. With a cloud provider, your question and the retrieved passages go to that provider under its terms.
+- **No warranty.** The software is provided "as is", as stated in the license below.
 
 ## License
 Licensed under the Apache License 2.0. See [LICENSE](LICENSE).
