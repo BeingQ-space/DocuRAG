@@ -2,13 +2,14 @@
 
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { useChat } from "./chat-context";
+import { Markdown } from "./markdown";
 
 export function ChatThread() {
-  const { messages, loading, agentic, setAgentic, send } = useChat();
+  const { messages, loading, busy, agentic, setAgentic, renderMarkdown, send } = useChat();
   const [input, setInput] = useState("");
 
   function submit() {
-    if (!input.trim() || loading) return;
+    if (!input.trim() || busy) return;
     void send(input);
     setInput("");
   }
@@ -48,7 +49,7 @@ export function ChatThread() {
           </div>
         ) : (
           <div key={i} className="max-w-[72%] self-start px-1 text-sm leading-relaxed">
-            <p className="whitespace-pre-wrap">{m.content}</p>
+            {renderMarkdown ? <Markdown>{m.content}</Markdown> : <p className="whitespace-pre-wrap">{m.content}</p>}
             {m.citations.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
                 {m.citations.map((c) => (
@@ -96,7 +97,7 @@ export function ChatThread() {
         </label>
         <button
           type="submit"
-          disabled={loading}
+          disabled={busy}
           aria-label="Send"
           className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white disabled:opacity-50 dark:text-[#0B1220]"
         >
