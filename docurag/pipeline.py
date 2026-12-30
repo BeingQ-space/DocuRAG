@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 23 functions, and one main.
+P.S. File contains 5 sections, 26 functions, and one main.
 """
 
 
@@ -68,6 +68,19 @@ EMBEDDING_MODEL = os.environ.get(
     "sentence-transformers/all-MiniLM-L6-v2"
 ) # for both backends
 _EMBEDDING_CACHE = {} # (backend, model) -> embedding object
+
+ROUTE_SCHEMA = { # the planner's forced reply shape (see plan_message)
+    "title": "route_message",
+    "description": "Decide whether the user's message needs a search of their documents.",
+    "type": "object",
+    "properties": {
+        "route": {"type": "string", "enum": ["chat", "search"],
+                  "description": "chat: small talk or about the assistant; search: needs the documents"},
+        "query": {"type": "string",
+                  "description": "standalone search query when route is search, else empty"},
+    },
+    "required": ["route", "query"],
+}
 
 PUBLIC_PDF_URLS = [
     # "https://example.org/some_guide.pdf"
@@ -487,7 +500,7 @@ def build_llm(provider=None, model=None, api_key=None, base_url=None):
 
 # ___ SECTION 4: RETRIEVAL & ANSWERING ___
 # FUNCTION 13
-def format_retrieval_context(docs):
+def format_retrieval_context(docs, numbers=None):
     """
     Formats retrieved chunks into a numbered context block for the prompt.
     Each chunk is prefixed with a [n] marker so the model can cite by number;
@@ -495,13 +508,15 @@ def format_retrieval_context(docs):
 
     Args:
         docs: Retrieved chunk Documents, in ranked order.
+        numbers: Optional label for each doc (default 1, 2, 3, ...); the agent
+            passes numbers that stay the same across its searches.
     
     Returns:
         A single string with one numbered, source-tagged block per chunk.
     """
 
     blocks = []
-    for i, doc in enumerate(docs, start=1):
+    for i, doc in zip(numbers or range(1, len(docs) + 1), docs):
         src = doc.metadata.get("source", "unknown")
         page = display_page(doc.metadata)
         snippet = (doc.page_content or "").strip()
@@ -553,7 +568,7 @@ def retrieve_top_k(query: str, k: int = 5):
 
 # FUNCTION 16
 def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False,
-                          history=None):
+                          history=None, route: bool = False):
     """
     Retrieves context, asks the LLM to answer using only that context, and returns citations.
 
@@ -566,6 +581,9 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         history: Optional earlier (question, answer) pairs from this conversation,
             oldest first. When given, a follow-up is first rewritten into a
             standalone search query, and the model sees the earlier turns.
+        route: First decide whether the message needs the documents at all
+            (plan_message); small talk and questions about the assistant are
+            then answered without a search. Off by default for existing callers.
     
     Returns:
         A tuple (answer_text, citations, docs): the model's answer string, the numbered
@@ -576,7 +594,27 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     llm = build_llm(**(llm_kwargs or {}))
     calls = [] # every model reply, for response_meta
     search_query = query
-    if history:
+    route_taken = None # "chat" or "search" when routing is on
+    planner_reply = None # the planner's raw reply, shown in the Trace tab
+    if route:
+        route_taken, planned, plan = plan_message(llm, history, query)
+        calls.append(plan)
+        planner_reply = (message_text(plan) or
+                         f'{{"route": "{route_taken}", "query": "{planned}"}}')[:300]
+        if route_taken == "chat":
+            resp = chat_reply(llm, history, query)
+            answer_text = clean_answer(message_text(resp))
+            if with_meta:
+                meta = response_meta(calls + [resp])
+                meta.update(search_query=None, route="chat", planner_reply=planner_reply)
+                return answer_text, [], [], meta
+            return answer_text, [], []
+        if history and planned != query:
+            search_query = planned # the planner already resolved the follow-up
+        elif history: # no standalone query from the planner: rewrite as before
+            search_query, rewrite = condense_question(llm, history, query)
+            calls.append(rewrite)
+    elif history:
         search_query, rewrite = condense_question(llm, history, query)
         calls.append(rewrite)
 
@@ -625,6 +663,8 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     if with_meta:
         meta = response_meta(calls + [resp])
         meta["search_query"] = search_query if history else None
+        meta["route"] = route_taken
+        meta["planner_reply"] = planner_reply
         return answer_text, citations, docs, meta
     return answer_text, citations, docs
 
@@ -700,7 +740,7 @@ def history_messages(history):
 
     msgs = []
     for question, answer in (history or [])[-HISTORY_TURNS:]:
-        answer = re.sub(r"\[\d+\]", "", answer or "").strip()
+        answer = re.sub(r"\s*\[\d+\]", "", answer or "").strip()
         if len(answer) > HISTORY_CHARS:
             answer = answer[:HISTORY_CHARS].rstrip() + " ..."
         msgs.append(HumanMessage(content=question))
@@ -790,8 +830,147 @@ def clean_answer(text):
     return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
 
 
-# ___ SECTION 5: CLI HELPERS & MAIN ___
 # FUNCTION 23
+def message_text(resp):
+    """
+    Plain text of a model reply, whether it came as a string or as content blocks.
+
+    Args:
+        resp: An AIMessage (or anything with .content).
+
+    Returns:
+        The reply's text, stripped.
+    """
+
+    content = getattr(resp, "content", "")
+    if isinstance(content, list):
+        content = "".join(b.get("text", "") if isinstance(b, dict) else getattr(b, "text", "")
+                          for b in content)
+
+    return str(content).strip()
+
+
+# FUNCTION 24
+def plan_message(llm, history, question):
+    """
+    Decides in one quick call whether a message needs a document search, and
+    for follow-ups what to search for. The message is framed as data to
+    classify (not a chat turn to answer), with worked examples, and the reply
+    is forced into ROUTE_SCHEMA where the model supports it (Ollama's
+    constrained JSON output, Anthropic's tool calling). Others fall back to a
+    text label; anything unclear means search, since that's the app's job.
+
+    Args:
+        llm: The chat model to ask.
+        history: Earlier (question, answer) pairs, oldest first, or None.
+        question: The user's latest message.
+
+    Returns:
+        A tuple (route, query, response): route is "chat" or "search"; query is
+        the standalone search query (the question itself if none was given).
+    """
+
+    turns = []
+    for q, a in (history or [])[-HISTORY_TURNS:]:
+        answer = re.sub(r"\s*\[\d+\]", "", a or "").strip()[:400] # no old markers, kept short
+        turns.append(f"User: {q}\nAssistant: {answer}")
+    conversation = "\n".join(turns) or "(none)"
+    prompt = [
+        SystemMessage(content=(
+            "You classify messages for an assistant that answers questions from the user's "
+            "PDF documents. You never reply to the user; you only output the classification.")),
+        HumanMessage(content=(
+            "Classify the message below. Do not answer it.\n\n"
+            f"Conversation so far:\n{conversation}\n\n"
+            f'Message to classify: """{question}"""\n\n'
+            'Use route "chat" for small talk (greetings, thanks, goodbyes) or questions about '
+            "the assistant itself, what it can do, or this conversation. Use route \"search\" "
+            "for anything that needs information from the documents, with query set to a "
+            "standalone search query that resolves words like 'that' or 'it'. If unsure, use "
+            '"search".\n\n'
+            "Examples:\n"
+            '"Hi there!" -> chat\n'
+            '"Thanks, that helps." -> chat\n'
+            '"Can you help me? If so, how?" -> chat\n'
+            '"Can you answer without using the documents?" -> chat\n'
+            '"What did I ask you earlier?" -> chat\n'
+            '"What are the breach notification deadlines?" -> search, query "breach notification deadlines"\n'
+            '"Turn that into bullet points" (after a question about HIPAA penalties) -> search, query "HIPAA penalties"\n\n'
+            'Reply with only: {"route": "chat" or "search", "query": "..."}')),
+    ]
+
+    resp = None
+    try:
+        out = llm.with_structured_output(ROUTE_SCHEMA, include_raw=True).invoke(prompt)
+        decision, resp = out.get("parsed"), out.get("raw")
+        if isinstance(decision, dict) and decision.get("route") in ("chat", "search"):
+            query = str(decision.get("query") or "").strip()
+            return decision["route"], (query or question), resp
+    except Exception:
+        resp = None # this model/provider can't do structured output; ask for text
+
+    if resp is None:
+        resp = llm.invoke(prompt)
+    text = message_text(resp)
+    found = re.search(r'"route"\s*:\s*"(chat|search)"', text, re.IGNORECASE)
+    if found:
+        query = re.search(r'"query"\s*:\s*"([^"]*)"', text)
+        route = found.group(1).lower()
+        return route, ((query.group(1).strip() if query else "") or question), resp
+    label = (re.match(r"^\W*(chat|search)\b\s*[:\-]?\s*(.*)", text, re.IGNORECASE)  # starts with it
+             or re.search(r"\b(CHAT|SEARCH)\b\s*[:\-]?\s*(.*)", text))           # or an explicit label
+    if label and label.group(1).lower() == "chat":
+        return "chat", question, resp
+    rest = (label.group(2).splitlines() or [""])[0] if label else "" # bare "SEARCH" has no query
+    query = rest.strip().strip('"').strip()
+
+    return "search", (query or question), resp
+
+
+# FUNCTION 25
+def chat_reply(llm, history, question):
+    """
+    Answers a message that needs no document search (small talk, questions
+    about the assistant or the conversation), describing honestly what the app
+    does, without citations. It's told which documents are indexed, so it can
+    answer "what documents do you have?" instead of guessing.
+
+    Args:
+        llm: The chat model to ask.
+        history: Earlier (question, answer) pairs, oldest first, or None.
+        question: The user's latest message.
+
+    Returns:
+        The model's reply (an AIMessage).
+    """
+
+    try:
+        names = sorted((n for n in load_manifest() if (PDF_PATH / n).exists()), key=str.lower)
+    except Exception:
+        names = [] # unreadable manifest: just don't list documents
+    if names:
+        shown = "; ".join(names[:40]) + (f"; and {len(names) - 40} more" if len(names) > 40 else "")
+        library = (f" The user's indexed documents are: {shown}. If asked which documents "
+                   "you have, list them; you can answer questions about their contents.")
+    else:
+        library = " No documents are indexed yet; if relevant, suggest adding PDFs on the Documents page."
+
+    return llm.invoke([
+        SystemMessage(content=(
+            "You are DocuRAG, an assistant that answers questions using only the "
+            "user's own PDF documents, citing the passages it used. You do not answer "
+            "from general knowledge. This message needs no document search: reply "
+            "briefly and naturally, using the conversation so far if relevant. If asked "
+            "what you can do, or whether you can go beyond the documents, explain that "
+            "you answer only from their documents and invite a question about them. "
+            "Do not use citations." + library)),
+        *history_messages(history),
+        HumanMessage(content=question),
+    ])
+
+
+# ___ SECTION 5: CLI HELPERS & MAIN ___
+# FUNCTION 26
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).

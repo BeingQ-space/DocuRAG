@@ -18,6 +18,7 @@ import {
   type AnswerMeta,
   type Citation,
 } from "./chat-context";
+import type { CitationCheck } from "./citation-check";
 import { CopyButton, ICON_BUTTON } from "./copy-button";
 import { uploadPdfs, uploadSummary } from "./documents-api";
 import { Markdown } from "./markdown";
@@ -72,6 +73,9 @@ function AnswerFooter({ meta, copyText }: { meta: AnswerMeta; copyText: string }
         </span>
       )}
       {meta.loadSeconds !== null && meta.loadSeconds >= 0.5 && <span>loaded in {meta.loadSeconds}s</span>}
+      {meta.route === "chat" && (
+        <span title="Judged small talk or a question about DocuRAG, so no documents were searched">no search</span>
+      )}
       <span>{(meta.latencyMs / 1000).toFixed(1)}s</span>
       <CopyButton text={copyText} label="Copy answer" />
     </div>
@@ -99,6 +103,56 @@ function MemoryMarker({ on }: { on: boolean }) {
       </span>
       <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
     </div>
+  );
+}
+
+function shorten(text: string, max = 110) {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+// Claims whose cited passage shares few of their key words (see citation-check.ts).
+function CitationWarnings({ checks }: { checks: CitationCheck[] }) {
+  const weak = checks.filter((c) => !c.supported);
+  if (weak.length === 0) return null;
+  return (
+    <div className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+      <p className="font-semibold">
+        Citation check: {weak.length === 1 ? "1 claim" : `${weak.length} claims`} may not be supported by the cited
+        passage{weak.length === 1 && weak[0].indexes.length === 1 ? "" : "s"}
+      </p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+        {weak.slice(0, 3).map((c) => (
+          <li key={`${c.indexes.join("-")}-${c.sentence.slice(0, 24)}`}>
+            {c.indexes.map((n) => `[${n}]`).join("")} &ldquo;{shorten(c.sentence)}&rdquo; ({c.found} of {c.total} key words
+            found)
+          </li>
+        ))}
+      </ul>
+      {weak.length > 3 && <p className="mt-0.5">…and {weak.length - 3} more.</p>}
+      <p className="mt-1 opacity-80">
+        A quick word-overlap check, not proof: paraphrased claims can be flagged, and passing doesn&apos;t guarantee a
+        claim is right.
+      </p>
+    </div>
+  );
+}
+
+// Substantive statements with no citation: they may not come from the user's documents.
+function UncitedNote({ statements }: { statements: string[] }) {
+  if (statements.length === 0) return null;
+  const n = statements.length;
+  return (
+    <details className="mt-2 rounded-lg bg-muted-foreground/10 px-3 py-2 text-xs text-muted-foreground">
+      <summary>
+        Citation check: {n === 1 ? "1 statement has" : `${n} statements have`} no citation and may not come from your
+        documents
+      </summary>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+        {statements.map((s) => (
+          <li key={s.slice(0, 40)}>&ldquo;{shorten(s)}&rdquo;</li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -359,6 +413,8 @@ export function ChatThread() {
                   </div>
                 )}
                 <UnknownCitations indexes={m.unknownCitations} />
+                <CitationWarnings checks={m.citationCheck ?? []} />
+                <UncitedNote statements={m.uncited ?? []} />
                 <AnswerFooter meta={m.meta} copyText={copyTextFor(m.content, m.citations)} />
               </div>
             )}

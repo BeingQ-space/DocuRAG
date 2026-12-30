@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { createMemoryStore, createPersistentStore, type SaveStatus } from "./chat-store";
+import { checkCitations, uncitedStatements, type CitationCheck } from "./citation-check";
 
 export type Citation = { index: number; label: string };
 export type Passage = { index: number; source: string; page: string; text: string };
@@ -32,6 +33,7 @@ export type AnswerMeta = {
   outputTokens: number | null;
   loadSeconds: number | null;
   latencyMs: number;
+  route?: "chat" | "search" | null; // single-pass routing: "chat" means no documents were searched
 };
 
 export type AskResult = {
@@ -45,6 +47,8 @@ export type AskResult = {
   cited: number[];
   searchQuery: string | null; // single-pass follow-ups: what retrieval actually searched for
   historyTurns: number; // earlier turns sent as memory
+  citationCheck: CitationCheck[];
+  plannerReply?: string | null; // the routing planner's raw reply (single-pass with routing)
 };
 
 export type HistoryTurn = { question: string; answer: string };
@@ -69,6 +73,8 @@ export type Reply =
       citations: Citation[];
       meta: AnswerMeta;
       unknownCitations: number[]; // [n] markers in the answer that match no retrieved passage
+      citationCheck?: CitationCheck[]; // missing on answers saved before the check existed
+      uncited?: string[]; // substantive statements with no citation (searched answers only)
     }
   | { role: "error"; content: string };
 
@@ -143,6 +149,8 @@ type ChatState = {
   setRenderMarkdown: (value: boolean) => void;
   memory: boolean;
   setMemory: (value: boolean) => void;
+  smallTalk: boolean; // single-pass: answer small talk without a document search
+  setSmallTalk: (value: boolean) => void;
   focus: Focus | null; // a message to scroll to and highlight (from search)
   reveal: (chatId: string, versionId: string, role: "question" | "answer") => void;
   send: (question: string) => Promise<void>;
@@ -374,6 +382,7 @@ type Settings = {
   topK: number;
   renderMarkdown: boolean;
   memory: boolean;
+  smallTalk: boolean;
   selection: Selection | null;
   view: View;
   sidebarCollapsed: boolean;
@@ -391,6 +400,7 @@ const DEFAULT_SETTINGS: Settings = {
   topK: 5,
   renderMarkdown: true,
   memory: true,
+  smallTalk: true,
   selection: null,
   view: "chat",
   sidebarCollapsed: false,
@@ -453,6 +463,7 @@ export function reviveSettings(raw: unknown): Settings | null {
     topK: typeof r.topK === "number" && r.topK >= 1 && r.topK <= 10 ? Math.round(r.topK) : DEFAULT_SETTINGS.topK,
     renderMarkdown: bool(r.renderMarkdown, DEFAULT_SETTINGS.renderMarkdown),
     memory: bool(r.memory, DEFAULT_SETTINGS.memory),
+    smallTalk: bool(r.smallTalk, DEFAULT_SETTINGS.smallTalk),
     selection: sel && typeof sel.provider === "string" && typeof sel.model === "string" ? sel : null,
     view: r.view === "terminal" ? "terminal" : "chat",
     sidebarCollapsed: bool(r.sidebarCollapsed, DEFAULT_SETTINGS.sidebarCollapsed),
@@ -581,6 +592,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           mode: agentic ? "agentic" : "single_pass",
           ...(selection ?? {}),
           history,
+          route: settings.smallTalk,
         }),
       });
 
@@ -600,7 +612,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         outputTokens: data.output_tokens ?? null,
         loadSeconds: data.load_seconds ?? null,
         latencyMs: Math.round(performance.now() - started),
+        route: data.route ?? null,
       };
+      const citationCheck = checkCitations(data.answer, data.passages ?? []);
       setReply(
         {
           role: "assistant",
@@ -608,6 +622,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           citations: citations.filter((x) => cited.includes(x.index)),
           meta,
           unknownCitations: cited.filter((n) => !citations.some((x) => x.index === n)),
+          citationCheck,
+          uncited: meta.route === "chat" ? [] : uncitedStatements(data.answer),
         },
         {
           question,
@@ -620,6 +636,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           cited,
           searchQuery: data.search_query ?? null,
           historyTurns: history.length,
+          citationCheck,
+          plannerReply: data.planner_reply ?? null,
         }
       );
     } catch {
@@ -729,6 +747,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setRenderMarkdown: (v) => setSetting("renderMarkdown", v),
         memory,
         setMemory: (v) => setSetting("memory", v),
+        smallTalk: settings.smallTalk,
+        setSmallTalk: (v) => setSetting("smallTalk", v),
         focus,
         reveal,
         send,

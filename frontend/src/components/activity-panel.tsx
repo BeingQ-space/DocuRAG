@@ -86,8 +86,29 @@ function describeStep(t: TraceStep): string {
   return t.type;
 }
 
+// The routing planner's raw reply, so every routing decision can be checked.
+function PlannerReply({ text }: { text?: string | null }) {
+  if (!text) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      Planner&apos;s reply: <code className="break-all rounded bg-muted-foreground/15 px-1 py-0.5 font-mono">{text}</code>
+    </p>
+  );
+}
+
 function TraceTab({ result }: { result: AskResult | null }) {
   if (!result) return <Empty />;
+  if (result.meta.route === "chat") {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-muted-foreground">
+          No search: the planner judged this small talk or a question about DocuRAG, so it answered from the
+          conversation without looking at your documents.
+        </p>
+        <PlannerReply text={result.plannerReply} />
+      </div>
+    );
+  }
   if (result.trace.length === 0) {
     return (
       <div className="flex flex-col gap-3 text-sm text-muted-foreground">
@@ -102,6 +123,7 @@ function TraceTab({ result }: { result: AskResult | null }) {
           Single-pass mode: one search for {result.passages.length} passages, then the answer. Turn on
           Agentic to see each decision the model makes.
         </p>
+        <PlannerReply text={result.plannerReply} />
       </div>
     );
   }
@@ -131,11 +153,16 @@ function CitationsTab({ result }: { result: AskResult | null }) {
           <details>
             <summary className="cursor-pointer">
               <span className="font-semibold">[{p.index}]</span> {p.source}, p.{p.page}
-              {result.cited.includes(p.index) && (
-                <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
-                  cited
-                </span>
-              )}
+              {result.cited.includes(p.index) &&
+                (weakOnly(result, p.index) ? (
+                  <span className="ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                    cited, weak support
+                  </span>
+                ) : (
+                  <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
+                    cited
+                  </span>
+                ))}
             </summary>
             <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{p.text}</p>
           </details>
@@ -143,6 +170,12 @@ function CitationsTab({ result }: { result: AskResult | null }) {
       ))}
     </ul>
   );
+}
+
+// True when every checked sentence citing this passage failed the citation check.
+function weakOnly(result: AskResult, index: number): boolean {
+  const checks = (result.citationCheck ?? []).filter((c) => c.indexes.includes(index));
+  return checks.length > 0 && checks.every((c) => !c.supported);
 }
 
 function BackendTab({ result }: { result: AskResult | null }) {
@@ -169,6 +202,10 @@ function BackendTab({ result }: { result: AskResult | null }) {
     ["Model load", load],
     ["Tokens in / out", tokens],
     ["Mode", result.mode === "agentic" ? "Agentic" : "Single-pass"],
+    [
+      "Route",
+      result.meta.route === "chat" ? "No search (small talk)" : result.meta.route === "search" ? "Searched" : "–",
+    ],
     [
       "Memory",
       result.historyTurns === 0
@@ -202,7 +239,7 @@ function clampTopK(value: string): number {
 }
 
 function ControlsTab() {
-  const { topK, setTopK, renderMarkdown, setRenderMarkdown, memory, setMemory } = useChat();
+  const { topK, setTopK, renderMarkdown, setRenderMarkdown, memory, setMemory, smallTalk, setSmallTalk } = useChat();
   const seg = "rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors duration-200";
   const on = "bg-accent text-white dark:text-[#0B1220]";
 
@@ -231,6 +268,32 @@ function ControlsTab() {
         <span className="text-xs text-muted-foreground">
           Sends up to 6 earlier turns of the branch you&apos;re viewing, so follow-ups like &ldquo;turn that
           into bullets&rdquo; work.
+        </span>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground">Skip search for small talk</span>
+        <div role="group" aria-label="Skip search for small talk" className="glass inline-flex w-fit rounded-xl p-0.5">
+          <button
+            type="button"
+            aria-pressed={smallTalk}
+            onClick={() => setSmallTalk(true)}
+            className={`${seg} ${smallTalk ? on : "text-muted-foreground"}`}
+          >
+            On
+          </button>
+          <button
+            type="button"
+            aria-pressed={!smallTalk}
+            onClick={() => setSmallTalk(false)}
+            className={`${seg} ${!smallTalk ? on : "text-muted-foreground"}`}
+          >
+            Off
+          </button>
+        </div>
+        <span className="text-xs text-muted-foreground">
+          A quick extra model call decides whether a message needs your documents, so greetings and questions about
+          DocuRAG get a straight answer. Single-pass only; agentic mode decides on its own.
         </span>
       </div>
 
