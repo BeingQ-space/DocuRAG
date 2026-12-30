@@ -37,7 +37,8 @@ SYSTEM_PROMPT = (
     "than once (to refine a query that returned weak results) or to look up "
     "a separate sub-question. When you have enough context, answer using ONLY "
     "the retrieved passages, citing each claim inline with that passage's "
-    "bracketed number, e.g. [1]. If nothing you retrieved answers the "
+    "bracketed number, e.g. [1]. A passage keeps its number across searches, "
+    "so cite the numbers exactly as shown. If nothing you retrieved answers the "
     "question, say you don't know rather than guessing, and add no citations "
     "then. If the message is small talk (a greeting, thanks) or a question about "
     "this conversation or about you, reply briefly and naturally without "
@@ -134,6 +135,7 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
     trace = [] # to store the execution steps, incl. model and tool calls
     all_docs = [] # to store all documents returned by searches
     seen = set() # to track duplicate passages returned by multiple searches
+    number = {} # passage key -> its citation number, fixed across searches
     responses = [] # every model reply, for response_meta
 
     # run agent loop until stated limit
@@ -168,6 +170,7 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
                 docs = rag.retrieve_top_k(q, k) # get matching docs
 
                 # check each retrieved doc
+                numbers = [] # citation number of each doc in this search
                 for d in docs:
                     key = (d.metadata.get("source"), 
                                 d.metadata.get("page"), 
@@ -178,9 +181,12 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
                     if key not in seen:
                         seen.add(key)
                         all_docs.append(d)
+                        number[key] = len(all_docs)
+                    numbers.append(number[key])
                 
-                result = rag.format_retrieval_context(docs)
-                    # formats search results for model
+                result = rag.format_retrieval_context(docs, numbers)
+                    # numbered to match all_docs, so [n] means the same passage in
+                    # every search and in the citations returned
             else:
                 result = f"Unknown tool requested: {name}"
                     # handles unsupported tool names
@@ -194,7 +200,8 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
     fallback = (
         "I couldn't settle on an answer within the allowed number of search "
         "steps. Here is the most recent context retrieved, unverified:\n\n"
-        + rag.format_retrieval_context(all_docs[-top_k:])
+        + rag.format_retrieval_context(all_docs[-top_k:],
+                                       range(max(1, len(all_docs) - top_k + 1), len(all_docs) + 1))
     )
     result = (fallback, rag.docs_citations(all_docs), all_docs, trace)
     return (*result, rag.response_meta(responses)) if with_meta else result

@@ -66,6 +66,10 @@ class AskRequest(BaseModel):
         description="Model name override. Remove line to use server default.", 
         examples=["claude-sonnet-5"],
         )
+    route: bool = Field(
+        True,
+        description="Single-pass only: answer small talk and questions about the assistant without a search.",
+        )
     history: List[HistoryTurn] = Field(
         default_factory=list,
         max_length=20,
@@ -118,6 +122,8 @@ class AskResponse(BaseModel):
     output_tokens: Optional[int] = None
     load_seconds: Optional[float] = None # Ollama only: time spent loading the model
     search_query: Optional[str] = None # single-pass follow-ups: the rewritten search query
+    route: Optional[str] = None # single-pass with routing: "chat" (no search) or "search"
+    planner_reply: Optional[str] = None # the routing planner's raw reply, for transparency
 
 
 ########################################################################
@@ -281,7 +287,8 @@ def ask(req: AskRequest):
             )
         else:
             answer, citations, docs, meta = rag.answer_with_citations(
-                req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history
+                req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history,
+                route=req.route,
             )
             trace = []
     except Exception as e:

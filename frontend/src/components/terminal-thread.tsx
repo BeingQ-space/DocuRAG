@@ -31,6 +31,7 @@ function metaLine(meta: AnswerMeta): string {
     parts.push(`${((meta.inputTokens ?? 0) + (meta.outputTokens ?? 0)).toLocaleString()} tokens`);
   }
   if (meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
+  if (meta.route === "chat") parts.push("no search");
   parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
   return `# ${parts.join(" · ")}`;
 }
@@ -114,6 +115,19 @@ export function TerminalThread() {
                 {m.unknownCitations.length > 0 && (
                   <div className="text-amber-600 dark:text-amber-400">
                     # warning: cites {m.unknownCitations.map((n) => `[${n}]`).join(", ")}, not among the retrieved passages
+                  </div>
+                )}
+                {(m.citationCheck ?? [])
+                  .filter((c) => !c.supported)
+                  .map((c) => (
+                    <div key={`${c.indexes.join("-")}-${c.sentence.slice(0, 24)}`} className="text-amber-600 dark:text-amber-400">
+                      # check: {c.indexes.map((n) => `[${n}]`).join("")} may not support &quot;{c.sentence.slice(0, 80)}
+                      {c.sentence.length > 80 ? "…" : ""}&quot; ({c.found}/{c.total} key words)
+                    </div>
+                  ))}
+                {(m.uncited?.length ?? 0) > 0 && (
+                  <div className="text-muted-foreground">
+                    # check: {m.uncited!.length} statement{m.uncited!.length === 1 ? " has" : "s have"} no citation
                   </div>
                 )}
                 <div className="text-muted-foreground">{metaLine(m.meta)}</div>

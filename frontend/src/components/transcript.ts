@@ -14,6 +14,7 @@ function metaText(meta: AnswerMeta): string {
     );
   }
   if (meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
+  if (meta.route === "chat") parts.push("no search");
   parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
   return parts.join(" · ");
 }
@@ -67,6 +68,16 @@ export function buildTranscript(
       lines.push("", md ? `**Error:** ${m.content}` : `Error: ${m.content}`);
     } else {
       lines.push("", md ? `**DocuRAG** · ${metaText(m.meta)}` : `DocuRAG (${metaText(m.meta)}):`, text(m.content));
+      for (const c of (m.citationCheck ?? []).filter((x) => !x.supported)) {
+        const note = `Citation check: ${c.indexes.map((n) => `[${n}]`).join("")} may not support "${c.sentence}" (${c.found} of ${c.total} key words found).`;
+        lines.push("", md ? `*${note}*` : note);
+      }
+      const uncited = m.uncited ?? [];
+      if (uncited.length > 0) {
+        const head = `Citation check: ${uncited.length === 1 ? "1 statement has" : `${uncited.length} statements have`} no citation and may not come from your documents:`;
+        lines.push("", md ? `*${head}*` : head);
+        for (const u of uncited) lines.push(md ? `- "${u}"` : `  "${u}"`);
+      }
       if (m.unknownCitations.length > 0) {
         const note = `Note: cites ${m.unknownCitations.map((n) => `[${n}]`).join(", ")}, not among the retrieved passages.`;
         lines.push("", md ? `*${note}*` : note);
