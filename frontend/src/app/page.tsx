@@ -6,7 +6,7 @@ import { StatusBadge } from "@/components/status-badge";
 
 export default function Home() {
   return (
-    <div className="relative min-h-screen overflow-hidden">
+    <div className="relative h-dvh overflow-hidden">
       <div
         aria-hidden
         className="pointer-events-none absolute -top-36 -left-24 h-[440px] w-[440px] rounded-full opacity-20 blur-[100px]"
@@ -18,7 +18,7 @@ export default function Home() {
         style={{ background: "var(--glow-b)" }}
       />
 
-      <div className="relative z-10 flex min-h-screen flex-col">
+      <div className="relative z-10 flex h-full flex-col">
         <header className="glass flex items-center justify-between px-8 py-4">
           <h1 className="flex items-center gap-2 text-lg font-extrabold">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.6" aria-hidden="true">
@@ -44,7 +44,7 @@ export default function Home() {
           </div>
         </header>
 
-        <div className="grid flex-1 grid-cols-[auto_1fr_auto] max-[680px]:grid-cols-1">
+        <div className="grid min-h-0 flex-1 grid-cols-[auto_1fr_auto] grid-rows-[minmax(0,1fr)] max-[680px]:grid-cols-1">
           <Sidebar />
           <MainPanel />
           <ActivityPanel />

@@ -35,6 +35,22 @@
   --color-accent: var(--accent);
 }
 
+/* Gentle entrance for new chat items (turned off under reduced motion in the markup). */
+@theme {
+  --animate-fade-up: fade-up 220ms ease-out;
+
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
 body {
   background: var(--bg);
   color: var(--fg);

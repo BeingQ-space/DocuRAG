@@ -1,12 +1,110 @@
 "use client";
 
-import { useState, type FormEvent, type KeyboardEvent } from "react";
-import { useChat } from "./chat-context";
+import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  PROVIDER_LABEL,
+  modelLabel,
+  modelSwitches,
+  useChat,
+  type AnswerMeta,
+  type Citation,
+} from "./chat-context";
+import { CopyButton, ICON_BUTTON } from "./copy-button";
 import { Markdown } from "./markdown";
 
+const APPEAR = "animate-fade-up motion-reduce:animate-none";
+
+function PencilIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M4 20h4L19 9l-4-4L4 16v4z" strokeLinejoin="round" />
+      <path d="M13.5 6.5l4 4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function Chevron({ dir }: { dir: "left" | "right" }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d={dir === "left" ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6"} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function tokenCount(meta: AnswerMeta): number | null {
+  if (meta.inputTokens === null && meta.outputTokens === null) return null;
+  return (meta.inputTokens ?? 0) + (meta.outputTokens ?? 0);
+}
+
+// The answer plus the sources it cited, so a pasted copy stays verifiable.
+function copyTextFor(content: string, citations: Citation[]): string {
+  if (citations.length === 0) return content;
+  return `${content}\n\n${citations.map((c) => `[${c.index}] ${c.label}`).join("\n")}`;
+}
+
+// Which model answered (as the provider reported it), tokens, load time, speed.
+function AnswerFooter({ meta, copyText }: { meta: AnswerMeta; copyText: string }) {
+  const tokens = tokenCount(meta);
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <span
+        title={
+          meta.reportedModel
+            ? "Model name reported by the provider's own response"
+            : "The provider didn't report a model name; this is the one requested"
+        }
+      >
+        {meta.reportedModel ?? `${meta.model} (requested)`}
+      </span>
+      {tokens !== null && (
+        <span title={`${(meta.inputTokens ?? 0).toLocaleString()} in / ${(meta.outputTokens ?? 0).toLocaleString()} out`}>
+          {tokens.toLocaleString()} tokens
+        </span>
+      )}
+      {meta.loadSeconds !== null && meta.loadSeconds >= 0.5 && <span>loaded in {meta.loadSeconds}s</span>}
+      <span>{(meta.latencyMs / 1000).toFixed(1)}s</span>
+      <CopyButton text={copyText} label="Copy answer" />
+    </div>
+  );
+}
+
+function SwitchMarker({ meta }: { meta: AnswerMeta }) {
+  return (
+    <div className={`flex items-center gap-3 text-xs text-muted-foreground ${APPEAR}`}>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+      <span>
+        Switched to {modelLabel(meta)} ({PROVIDER_LABEL[meta.provider] ?? meta.provider})
+      </span>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+    </div>
+  );
+}
+
+type Editing = { chatId: string; turnId: string; text: string };
+
 export function ChatThread() {
-  const { messages, loading, busy, agentic, setAgentic, renderMarkdown, send } = useChat();
+  const {
+    activeId,
+    messages,
+    loading,
+    busy,
+    agentic,
+    setAgentic,
+    renderMarkdown,
+    send,
+    editQuestion,
+    switchVersion,
+  } = useChat();
   const [input, setInput] = useState("");
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const switches = modelSwitches(messages);
+  const editTurn = editing?.chatId === activeId ? editing.turnId : null;
+
+  // Keep the newest message in view.
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, loading, activeId]);
 
   function submit() {
     if (!input.trim() || busy) return;
@@ -26,50 +124,147 @@ export function ChatThread() {
     }
   }
 
+  function saveEdit() {
+    if (!editing || editing.chatId !== activeId || !editing.text.trim() || busy) return;
+    void editQuestion(editing.turnId, editing.text);
+    setEditing(null);
+  }
+
+  const body = (content: string) =>
+    renderMarkdown ? <Markdown>{content}</Markdown> : <p className="whitespace-pre-wrap">{content}</p>;
+
   return (
     <>
-      {messages.length === 0 && !loading && (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
-          <p className="text-base font-semibold text-foreground">Ask anything about your documents</p>
-          <p>Every answer cites the exact passages it came from.</p>
-        </div>
-      )}
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
+        {messages.length === 0 && !loading && (
+          <div className={`flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground ${APPEAR}`}>
+            <p className="text-base font-semibold text-foreground">Ask anything about your documents</p>
+            <p>Every answer cites the exact passages it came from.</p>
+          </div>
+        )}
 
-      {messages.map((m, i) =>
-        m.role === "user" ? (
-          <div
-            key={i}
-            className="max-w-[65%] self-end rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm"
-          >
-            {m.content}
-          </div>
-        ) : m.role === "error" ? (
-          <div key={i} className="max-w-[72%] self-start px-1 text-sm text-red-500">
-            {m.content}
-          </div>
-        ) : (
-          <div key={i} className="max-w-[72%] self-start px-1 text-sm leading-relaxed">
-            {renderMarkdown ? <Markdown>{m.content}</Markdown> : <p className="whitespace-pre-wrap">{m.content}</p>}
-            {m.citations.length > 0 && (
-              <div className="mt-3 flex flex-wrap gap-2">
-                {m.citations.map((c) => (
-                  <span
-                    key={c.index}
-                    className="rounded-full bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent"
-                  >
-                    [{c.index}] {c.label}
+        {messages.map((m, i) => (
+          <Fragment key={`${m.role === "user" ? "q" : "a"}-${m.versionId}`}>
+            {switches.has(i) && <SwitchMarker meta={switches.get(i)!} />}
+
+            {m.role === "user" && editTurn === m.turnId && editing ? (
+              <div className={`flex w-full max-w-[65%] flex-col gap-2 self-end ${APPEAR}`}>
+                <label htmlFor={`edit-${m.turnId}`} className="sr-only">
+                  Edit question
+                </label>
+                <textarea
+                  id={`edit-${m.turnId}`}
+                  rows={3}
+                  value={editing.text}
+                  onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      saveEdit();
+                    }
+                    if (e.key === "Escape") setEditing(null);
+                  }}
+                  className="glass resize-none rounded-2xl px-4 py-3 text-sm outline-none"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <span className="mr-auto text-xs text-muted-foreground">
+                    Saved as a new version; the current one stays a click away
                   </span>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setEditing(null)}
+                    className="rounded-lg px-3 py-1.5 text-sm font-semibold text-muted-foreground transition-colors duration-200 hover:text-foreground"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveEdit}
+                    disabled={busy || !editing.text.trim()}
+                    className="rounded-lg bg-accent px-3 py-1.5 text-sm font-bold text-white transition active:scale-95 disabled:opacity-50 dark:text-[#0B1220]"
+                  >
+                    Send
+                  </button>
+                </div>
+              </div>
+            ) : m.role === "user" ? (
+              <div className={`flex max-w-[65%] flex-col items-end gap-1 self-end ${APPEAR}`}>
+                <div className="rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm">
+                  {body(m.content)}
+                </div>
+                <div className="flex items-center gap-1">
+                  {m.versions > 1 && (
+                    <div className="flex items-center text-xs text-muted-foreground">
+                      <button
+                        type="button"
+                        aria-label="Previous version"
+                        title="Previous version"
+                        disabled={m.version === 1}
+                        onClick={() => switchVersion(m.turnId, -1)}
+                        className={ICON_BUTTON}
+                      >
+                        <Chevron dir="left" />
+                      </button>
+                      <span aria-live="polite" className="tabular-nums">
+                        {m.version}/{m.versions}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Next version"
+                        title="Next version"
+                        disabled={m.version === m.versions}
+                        onClick={() => switchVersion(m.turnId, 1)}
+                        className={ICON_BUTTON}
+                      >
+                        <Chevron dir="right" />
+                      </button>
+                    </div>
+                  )}
+                  <CopyButton text={m.content} label="Copy question" />
+                  <button
+                    type="button"
+                    aria-label="Edit question"
+                    title="Edit question"
+                    disabled={busy}
+                    onClick={() => setEditing({ chatId: activeId, turnId: m.turnId, text: m.content })}
+                    className={ICON_BUTTON}
+                  >
+                    <PencilIcon />
+                  </button>
+                </div>
+              </div>
+            ) : m.role === "error" ? (
+              <div className={`max-w-[72%] self-start px-1 text-sm text-red-500 ${APPEAR}`}>{m.content}</div>
+            ) : (
+              <div className={`max-w-[72%] self-start px-1 text-sm leading-relaxed ${APPEAR}`}>
+                {body(m.content)}
+                {m.citations.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {m.citations.map((c) => (
+                      <span
+                        key={c.index}
+                        className="rounded-full bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent"
+                      >
+                        [{c.index}] {c.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <AnswerFooter meta={m.meta} copyText={copyTextFor(m.content, m.citations)} />
               </div>
             )}
-          </div>
-        )
-      )}
-      {loading && (
-        <div className="max-w-[72%] self-start px-1 text-sm text-muted-foreground">Thinking...</div>
-      )}
+          </Fragment>
+        ))}
 
-      <form onSubmit={handleSubmit} className="glass mt-auto flex items-center gap-2 rounded-2xl p-2.5">
+        {loading && (
+          <div className={`max-w-[72%] self-start px-1 text-sm text-muted-foreground ${APPEAR}`}>
+            <span className="animate-pulse motion-reduce:animate-none">Thinking...</span>
+          </div>
+        )}
+        <div ref={endRef} />
+      </div>
+
+      <form onSubmit={handleSubmit} className="glass flex items-center gap-2 rounded-2xl p-2.5">
         <button
           type="button"
           aria-label="Upload a document"
@@ -99,7 +294,7 @@ export function ChatThread() {
           type="submit"
           disabled={busy}
           aria-label="Send"
-          className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white disabled:opacity-50 dark:text-[#0B1220]"
+          className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white transition active:scale-95 disabled:opacity-50 dark:text-[#0B1220]"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
             <path d="M3 11l18-7-7 18-2-7-9-4z" strokeLinecap="round" strokeLinejoin="round" />

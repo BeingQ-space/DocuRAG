@@ -14,7 +14,7 @@ export function ThemeToggle() {
   if (!mounted) return null;
 
   const base =
-    "flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold";
+    "flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition-colors duration-200";
   const active = "bg-accent text-white dark:text-[#0B1220]";
   const inactive = "text-muted-foreground";
 

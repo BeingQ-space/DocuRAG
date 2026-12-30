@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useChat, type AskResult, type TraceStep } from "./chat-context";
+import { PROVIDER_LABEL, useChat, type AskResult, type TraceStep } from "./chat-context";
 
 const TABS = ["Trace", "Citations", "Backend", "Controls"] as const;
 type Tab = (typeof TABS)[number];
@@ -10,59 +10,65 @@ export function ActivityPanel() {
   const [tab, setTab] = useState<Tab>("Trace");
   const [collapsed, setCollapsed] = useState(false);
   const { lastResult } = useChat();
-
-  if (collapsed) {
-    return (
-      <aside aria-label="Agent activity" className="flex w-16 flex-col items-center py-5 max-[680px]:hidden">
-        <button
-          type="button"
-          aria-label="Expand panel"
-          onClick={() => setCollapsed(false)}
-          className="glass flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <path d="M15 6l-6 6 6 6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-      </aside>
-    );
-  }
+  const fade = `transition-opacity duration-200 motion-reduce:transition-none ${
+    collapsed ? "pointer-events-none opacity-0" : "opacity-100"
+  }`;
 
   return (
-    <aside aria-label="Agent activity" className="flex w-[300px] flex-col gap-5 p-5 max-[680px]:hidden">
-      <div className="flex items-start justify-between gap-2">
-        <div role="tablist" aria-label="Activity view" className="flex flex-wrap gap-3">
-          {TABS.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={`border-b-2 pb-1.5 text-sm ${
-                tab === t ? "border-accent font-bold text-accent" : "border-transparent font-semibold text-muted-foreground"
-              }`}
+    <aside
+      aria-label="Agent activity"
+      className={`flex min-h-0 flex-col overflow-hidden transition-[width] duration-300 ease-out motion-reduce:transition-none max-[680px]:hidden ${
+        collapsed ? "w-16" : "w-[300px]"
+      }`}
+    >
+      {/* Fixed-width contents: the panel's width animates and clips them. */}
+      <div className="flex min-h-0 w-[300px] flex-1 flex-col gap-5 overflow-y-auto p-5">
+        <div className="-ml-2.5 flex items-start gap-3">
+          <button
+            type="button"
+            aria-label={collapsed ? "Expand panel" : "Collapse panel"}
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((c) => !c)}
+            className="glass flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition active:scale-95"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              aria-hidden="true"
+              className={`transition-transform duration-300 motion-reduce:transition-none ${collapsed ? "rotate-180" : ""}`}
             >
-              {t}
-            </button>
-          ))}
+              <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div role="tablist" aria-label="Activity view" inert={collapsed} className={`flex flex-wrap gap-3 pt-2.5 ${fade}`}>
+            {TABS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => setTab(t)}
+                className={`border-b-2 pb-1.5 text-sm transition-colors duration-200 ${
+                  tab === t ? "border-accent font-bold text-accent" : "border-transparent font-semibold text-muted-foreground"
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
         </div>
-        <button
-          type="button"
-          aria-label="Collapse panel"
-          onClick={() => setCollapsed(true)}
-          className="glass flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-      </div>
 
-      {tab === "Trace" && <TraceTab result={lastResult} />}
-      {tab === "Citations" && <CitationsTab result={lastResult} />}
-      {tab === "Backend" && <BackendTab result={lastResult} />}
-      {tab === "Controls" && <ControlsTab />}
+        <div inert={collapsed} className={fade}>
+          {tab === "Trace" && <TraceTab result={lastResult} />}
+          {tab === "Citations" && <CitationsTab result={lastResult} />}
+          {tab === "Backend" && <BackendTab result={lastResult} />}
+          {tab === "Controls" && <ControlsTab />}
+        </div>
+      </div>
     </aside>
   );
 }
@@ -133,27 +139,44 @@ function CitationsTab({ result }: { result: AskResult | null }) {
 
 function BackendTab({ result }: { result: AskResult | null }) {
   if (!result) return <Empty />;
+  const m = result.meta;
   const searches =
     result.mode === "agentic" ? result.trace.filter((t) => t.type === "tool_call").length : 1;
+  const load =
+    m.provider !== "ollama"
+      ? "n/a (cloud model)"
+      : m.loadSeconds === null
+        ? "not reported"
+        : m.loadSeconds >= 0.5
+          ? `${m.loadSeconds}s (loaded fresh)`
+          : "already in memory";
+  const tokens =
+    m.inputTokens === null && m.outputTokens === null
+      ? "not reported"
+      : `${(m.inputTokens ?? 0).toLocaleString()} / ${(m.outputTokens ?? 0).toLocaleString()}`;
   const rows: [string, string][] = [
-    ["Provider", result.provider],
-    ["Model", result.model],
+    ["Provider", PROVIDER_LABEL[m.provider] ?? m.provider],
+    ["Model requested", m.model],
+    ["Model reported", m.reportedModel ?? "not reported"],
+    ["Model load", load],
+    ["Tokens in / out", tokens],
     ["Mode", result.mode === "agentic" ? "Agentic" : "Single-pass"],
     ["Searches", String(searches)],
     ["Passages retrieved", String(result.passages.length)],
     ["Passages cited", String(result.cited.length)],
-    ["Round trip", `${(result.latencyMs / 1000).toFixed(1)}s`],
+    ["Round trip", `${(m.latencyMs / 1000).toFixed(1)}s`],
   ];
   return (
     <div className="flex flex-col gap-2 text-sm">
       {rows.map(([k, v]) => (
         <div key={k} className="flex items-center justify-between gap-3">
           <span className="text-muted-foreground">{k}</span>
-          <span className="text-right font-semibold">{v}</span>
+          <span className="break-all text-right font-semibold">{v}</span>
         </div>
       ))}
       <p className="mt-2 text-xs text-muted-foreground">
-        Round trip is measured in your browser, from send to answer.
+        &quot;Reported&quot; values come from the provider&apos;s own response, not from the request. Round
+        trip is measured in your browser, from send to answer.
       </p>
     </div>
   );
@@ -166,7 +189,7 @@ function clampTopK(value: string): number {
 
 function ControlsTab() {
   const { topK, setTopK, renderMarkdown, setRenderMarkdown } = useChat();
-  const seg = "rounded-lg px-3 py-1.5 text-sm font-semibold";
+  const seg = "rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors duration-200";
   const on = "bg-accent text-white dark:text-[#0B1220]";
 
   return (
