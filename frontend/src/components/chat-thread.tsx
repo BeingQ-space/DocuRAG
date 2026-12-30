@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   PROVIDER_LABEL,
+  memorySwitches,
   modelLabel,
   modelSwitches,
   useChat,
@@ -80,6 +81,29 @@ function SwitchMarker({ meta }: { meta: AnswerMeta }) {
   );
 }
 
+function MemoryMarker({ on }: { on: boolean }) {
+  return (
+    <div className={`flex items-center gap-3 text-xs text-muted-foreground ${APPEAR}`}>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+      <span>
+        {on ? "Conversation memory turned on" : "Conversation memory turned off, questions are answered on their own"}
+      </span>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+    </div>
+  );
+}
+
+// Lists [n] markers that point at no retrieved passage (the model made up a source number).
+function UnknownCitations({ indexes }: { indexes: number[] }) {
+  if (indexes.length === 0) return null;
+  const list = indexes.map((n) => `[${n}]`).join(", ");
+  return (
+    <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+      Cites {list}, which {indexes.length === 1 ? "isn't" : "aren't"} among the retrieved passages.
+    </p>
+  );
+}
+
 type Editing = { chatId: string; turnId: string; text: string };
 
 export function ChatThread() {
@@ -91,6 +115,7 @@ export function ChatThread() {
     agentic,
     setAgentic,
     renderMarkdown,
+    focus,
     send,
     editQuestion,
     switchVersion,
@@ -99,12 +124,23 @@ export function ChatThread() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const switches = modelSwitches(messages);
+  const memoryChanges = memorySwitches(messages);
   const editTurn = editing?.chatId === activeId ? editing.turnId : null;
 
   // Keep the newest message in view.
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, loading, activeId]);
+
+  // Scroll to a search hit (runs after the effect above, so it wins).
+  useEffect(() => {
+    if (!focus) return;
+    const el = document.getElementById(`${focus.role === "question" ? "q" : "a"}-${focus.versionId}`);
+    el?.scrollIntoView({ block: "center" });
+  }, [focus]);
+
+  const glow = (role: "question" | "answer", versionId: string) =>
+    focus?.versionId === versionId && focus.role === role ? "ring-2 ring-accent/60" : "ring-0 ring-transparent";
 
   function submit() {
     if (!input.trim() || busy) return;
@@ -146,6 +182,7 @@ export function ChatThread() {
         {messages.map((m, i) => (
           <Fragment key={`${m.role === "user" ? "q" : "a"}-${m.versionId}`}>
             {switches.has(i) && <SwitchMarker meta={switches.get(i)!} />}
+            {memoryChanges.has(i) && <MemoryMarker on={memoryChanges.get(i)!} />}
 
             {m.role === "user" && editTurn === m.turnId && editing ? (
               <div className={`flex w-full max-w-[65%] flex-col gap-2 self-end ${APPEAR}`}>
@@ -188,8 +225,10 @@ export function ChatThread() {
                 </div>
               </div>
             ) : m.role === "user" ? (
-              <div className={`flex max-w-[65%] flex-col items-end gap-1 self-end ${APPEAR}`}>
-                <div className="rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm">
+              <div id={`q-${m.versionId}`} className={`flex max-w-[65%] flex-col items-end gap-1 self-end ${APPEAR}`}>
+                <div
+                  className={`rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm transition-shadow duration-300 ${glow("question", m.versionId)}`}
+                >
                   {body(m.content)}
                 </div>
                 <div className="flex items-center gap-1">
@@ -236,7 +275,10 @@ export function ChatThread() {
             ) : m.role === "error" ? (
               <div className={`max-w-[72%] self-start px-1 text-sm text-red-500 ${APPEAR}`}>{m.content}</div>
             ) : (
-              <div className={`max-w-[72%] self-start px-1 text-sm leading-relaxed ${APPEAR}`}>
+              <div
+                id={`a-${m.versionId}`}
+                className={`max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${APPEAR}`}
+              >
                 {body(m.content)}
                 {m.citations.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2">
@@ -250,6 +292,7 @@ export function ChatThread() {
                     ))}
                   </div>
                 )}
+                <UnknownCitations indexes={m.unknownCitations} />
                 <AnswerFooter meta={m.meta} copyText={copyTextFor(m.content, m.citations)} />
               </div>
             )}

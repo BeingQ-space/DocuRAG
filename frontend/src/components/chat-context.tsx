@@ -34,10 +34,33 @@ export type AskResult = {
   passages: Passage[];
   trace: TraceStep[];
   cited: number[];
+  searchQuery: string | null; // single-pass follow-ups: what retrieval actually searched for
+  historyTurns: number; // earlier turns sent as memory
 };
 
+export type HistoryTurn = { question: string; answer: string };
+
+// One search match, pointing at a question or answer in any chat and version.
+export type SearchHit = {
+  chatId: string;
+  chatTitle: string;
+  versionId: string;
+  role: "question" | "answer";
+  snippet: string;
+  matchAt: number;
+  matchLength: number;
+};
+
+export type Focus = { versionId: string; role: "question" | "answer"; nonce: number };
+
 export type Reply =
-  | { role: "assistant"; content: string; citations: Citation[]; meta: AnswerMeta }
+  | {
+      role: "assistant";
+      content: string;
+      citations: Citation[];
+      meta: AnswerMeta;
+      unknownCitations: number[]; // [n] markers in the answer that match no retrieved passage
+    }
   | { role: "error"; content: string };
 
 // One version of a question. Editing a question adds a version; each version
@@ -46,6 +69,7 @@ export type Reply =
 export type Version = {
   id: string;
   question: string;
+  memory: boolean; // whether conversation memory was on when it was sent
   reply: Reply | null;
   result: AskResult | null;
   next: Turn | null;
@@ -58,7 +82,15 @@ export type Conversation = { id: string; title: string; root: Turn | null };
 
 // The flat list the views render: the versions currently shown, top to bottom.
 export type Message =
-  | { role: "user"; content: string; turnId: string; versionId: string; version: number; versions: number }
+  | {
+      role: "user";
+      content: string;
+      turnId: string;
+      versionId: string;
+      version: number;
+      versions: number;
+      memory: boolean;
+    }
   | ({ versionId: string } & Reply);
 
 export type ProviderInfo = {
@@ -90,6 +122,10 @@ type ChatState = {
   setTopK: (value: number) => void;
   renderMarkdown: boolean;
   setRenderMarkdown: (value: boolean) => void;
+  memory: boolean;
+  setMemory: (value: boolean) => void;
+  focus: Focus | null; // a message to scroll to and highlight (from search)
+  reveal: (chatId: string, versionId: string, role: "question" | "answer") => void;
   send: (question: string) => Promise<void>;
   editQuestion: (turnId: string, text: string) => Promise<void>;
   switchVersion: (turnId: string, delta: number) => void;
@@ -134,6 +170,7 @@ export function pathMessages(root: Turn | null): Message[] {
       versionId: version.id,
       version: turn.active + 1,
       versions: turn.versions.length,
+      memory: version.memory,
     });
     if (version.reply) out.push({ ...version.reply, versionId: version.id });
   }
@@ -178,6 +215,67 @@ export function appendTurn(turn: Turn | null, added: Turn): Turn {
   };
 }
 
+// Earlier question/answer pairs on the shown path, before `stopTurnId` (or all
+// of them), skipping unanswered or failed turns. This is the memory sent with
+// a question, so only the shown branch ever reaches the model.
+export function historyBefore(root: Turn | null, stopTurnId: string | null, limit = 6): HistoryTurn[] {
+  const out: HistoryTurn[] = [];
+  for (const { turn, version } of activePath(root)) {
+    if (turn.id === stopTurnId) break;
+    if (version.reply?.role === "assistant") out.push({ question: version.question, answer: version.reply.content });
+  }
+  return out.slice(-limit);
+}
+
+// Makes the branch containing `versionId` the shown one (sets each turn on the way).
+export function activateVersion(turn: Turn | null, versionId: string): Turn | null {
+  if (!turn) return null;
+  for (let i = 0; i < turn.versions.length; i++) {
+    const v = turn.versions[i];
+    if (v.id === versionId) return { ...turn, active: i };
+    const below = activateVersion(v.next, versionId);
+    if (below !== v.next) {
+      return { ...turn, active: i, versions: turn.versions.map((x, j) => (j === i ? { ...x, next: below } : x)) };
+    }
+  }
+  return turn;
+}
+
+function snippetAround(text: string, at: number, length: number, radius = 40) {
+  const start = Math.max(0, at - radius);
+  const end = Math.min(text.length, at + length + radius);
+  const prefix = start > 0 ? "…" : "";
+  const snippet = prefix + text.slice(start, end).replace(/\s+/g, " ") + (end < text.length ? "…" : "");
+  const before = prefix + text.slice(start, at).replace(/\s+/g, " ");
+  return { snippet, matchAt: before.length };
+}
+
+// Case-insensitive search through every question and answer, in every chat and
+// every version (not just the shown branch).
+export function searchConversations(conversations: Conversation[], query: string, limit = 30): SearchHit[] {
+  const needle = query.trim().toLowerCase();
+  const hits: SearchHit[] = [];
+  if (needle.length < 2) return hits;
+
+  function check(chat: Conversation, v: Version, role: "question" | "answer", text: string) {
+    if (hits.length >= limit) return;
+    const at = text.toLowerCase().indexOf(needle);
+    if (at < 0) return;
+    const { snippet, matchAt } = snippetAround(text, at, needle.length);
+    hits.push({ chatId: chat.id, chatTitle: chat.title, versionId: v.id, role, snippet, matchAt, matchLength: needle.length });
+  }
+  function walk(chat: Conversation, turn: Turn | null) {
+    if (!turn) return;
+    for (const v of turn.versions) {
+      check(chat, v, "question", v.question);
+      if (v.reply?.role === "assistant") check(chat, v, "answer", v.reply.content);
+      walk(chat, v.next);
+    }
+  }
+  for (const chat of conversations) walk(chat, chat.root);
+  return hits;
+}
+
 // ---------- display helpers ----------
 
 // The provider-reported model name when there is one, else the requested one.
@@ -199,6 +297,20 @@ export function modelSwitches(messages: Message[]): Map<number, AnswerMeta> {
       out.set(i > 0 && messages[i - 1].role === "user" ? i - 1 : i, m.meta);
     }
     prev = label;
+  }
+  return out;
+}
+
+// Questions where conversation memory differs from the question before it
+// (memory starts on), mapped to the new state, so the views can mark the change.
+export function memorySwitches(messages: Message[]): Map<number, boolean> {
+  const out = new Map<number, boolean>();
+  let prev = true;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "user") continue;
+    if (m.memory !== prev) out.set(i, m.memory);
+    prev = m.memory;
   }
   return out;
 }
@@ -243,6 +355,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [agentic, setAgentic] = useState(false);
   const [topK, setTopK] = useState(5);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
+  const [memory, setMemory] = useState(true);
+  const [focus, setFocus] = useState<Focus | null>(null);
   const nextId = useRef(2);
 
   useEffect(() => {
@@ -285,7 +399,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   // Sends one question and stores the answer on that exact version, even if
   // the user switches chats or versions while waiting.
-  async function ask(chatId: string, versionId: string, question: string) {
+  async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[]) {
     setPending({ chatId, versionId });
     const started = performance.now();
     const setReply = (reply: Reply, result: AskResult | null = null) =>
@@ -300,6 +414,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           top_k: topK,
           mode: agentic ? "agentic" : "single_pass",
           ...(selection ?? {}),
+          history,
         }),
       });
 
@@ -326,6 +441,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           content: data.answer,
           citations: citations.filter((x) => cited.includes(x.index)),
           meta,
+          unknownCitations: cited.filter((n) => !citations.some((x) => x.index === n)),
         },
         {
           question,
@@ -336,6 +452,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           passages: data.passages ?? [],
           trace: data.trace ?? [],
           cited,
+          searchQuery: data.search_query ?? null,
+          historyTurns: history.length,
         }
       );
     } catch {
@@ -350,9 +468,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!question || pending) return;
     const chatId = active.id;
     const versionId = makeId("v");
+    const history = memory ? historyBefore(active.root, null) : [];
     const turn: Turn = {
       id: makeId("t"),
-      versions: [{ id: versionId, question, reply: null, result: null, next: null }],
+      versions: [{ id: versionId, question, memory, reply: null, result: null, next: null }],
       active: 0,
     };
     setConversations((cs) =>
@@ -362,7 +481,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           : c
       )
     );
-    await ask(chatId, versionId, question);
+    await ask(chatId, versionId, question, history);
   }
 
   // Saves the edit as a new version of that question and asks it. Earlier
@@ -372,14 +491,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!question || pending) return;
     const chatId = active.id;
     const versionId = makeId("v");
+    const history = memory ? historyBefore(active.root, turnId) : [];
     updateRoot(chatId, (r) =>
       updateTurn(r, turnId, (t) => ({
         ...t,
-        versions: [...t.versions, { id: versionId, question, reply: null, result: null, next: null }],
+        versions: [...t.versions, { id: versionId, question, memory, reply: null, result: null, next: null }],
         active: t.versions.length,
       }))
     );
-    await ask(chatId, versionId, question);
+    await ask(chatId, versionId, question, history);
+  }
+
+  // Opens a search hit: switches to its chat and branch, then flags it so the
+  // view scrolls to it and highlights it briefly.
+  function reveal(chatId: string, versionId: string, role: "question" | "answer") {
+    setActiveId(chatId);
+    updateRoot(chatId, (r) => activateVersion(r, versionId));
+    const nonce = nextId.current++;
+    setFocus({ versionId, role, nonce });
+    setTimeout(() => setFocus((f) => (f?.nonce === nonce ? null : f)), 2500);
   }
 
   function switchVersion(turnId: string, delta: number) {
@@ -414,6 +544,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setTopK,
         renderMarkdown,
         setRenderMarkdown,
+        memory,
+        setMemory,
+        focus,
+        reveal,
         send,
         editQuestion,
         switchVersion,

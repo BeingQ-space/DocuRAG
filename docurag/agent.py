@@ -40,7 +40,9 @@ SYSTEM_PROMPT = (
     "bracketed number, e.g. [1]. If nothing you retrieved answers the "
     "question, say you don't know rather than guessing. Do not include "
     "the source filename or page in your answer text; just the "
-    "bracketed number. Do not cite sources you don't/didn't use."
+    "bracketed number. Do not cite sources you don't/didn't use. "
+    "Earlier turns of the conversation may come first: use them to understand "
+    "follow-up questions, but search for evidence and cite only retrieved passages."
 )
 
 MAX_ITERATIONS = 5 # to prevent indefinite tool call
@@ -99,7 +101,8 @@ def _extract_text(response):
 
 # FUNCTION 3
 def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None, 
-                        max_iterations: int = MAX_ITERATIONS, with_meta: bool = False):
+                        max_iterations: int = MAX_ITERATIONS, with_meta: bool = False,
+                        history=None):
     """
     Runs the tool-calling loop where the model decides when to search and
     when to answer, and may search more than once.
@@ -111,6 +114,8 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
         max_iterations: Cap/limit on model<->tool round trips.
         with_meta: Also return what the provider reported across all calls
             (see rag.response_meta). Off by default so existing callers keep working.
+        history: Optional earlier (question, answer) pairs, oldest first, shown
+            to the model before the question.
     
     Returns:
         A tuple (answer_text, citations, docs, trace). With with_meta, a
@@ -121,6 +126,7 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
     llm_with_tools = llm.bind_tools([search_documents])
 
     messages = [SystemMessage(content=SYSTEM_PROMPT),
+                *rag.history_messages(history),
                 HumanMessage(content=query)] # initialize conversation history
     trace = [] # to store the execution steps, incl. model and tool calls
     all_docs = [] # to store all documents returned by searches

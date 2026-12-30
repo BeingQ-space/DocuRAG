@@ -91,10 +91,19 @@ function TraceTab({ result }: { result: AskResult | null }) {
   if (!result) return <Empty />;
   if (result.trace.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">
-        Single-pass mode: one search for {result.passages.length} passages, then the answer. Turn on
-        Agentic to see each decision the model makes.
-      </p>
+      <div className="flex flex-col gap-3 text-sm text-muted-foreground">
+        {result.searchQuery && (
+          <p>
+            Follow-up rewritten for search, using {result.historyTurns} earlier turn
+            {result.historyTurns === 1 ? "" : "s"}:{" "}
+            <span className="font-semibold text-foreground">&ldquo;{result.searchQuery}&rdquo;</span>
+          </p>
+        )}
+        <p>
+          Single-pass mode: one search for {result.passages.length} passages, then the answer. Turn on
+          Agentic to see each decision the model makes.
+        </p>
+      </div>
     );
   }
   return (
@@ -161,6 +170,12 @@ function BackendTab({ result }: { result: AskResult | null }) {
     ["Model load", load],
     ["Tokens in / out", tokens],
     ["Mode", result.mode === "agentic" ? "Agentic" : "Single-pass"],
+    [
+      "Memory",
+      result.historyTurns === 0
+        ? "none sent"
+        : `${result.historyTurns} earlier turn${result.historyTurns === 1 ? "" : "s"}`,
+    ],
     ["Searches", String(searches)],
     ["Passages retrieved", String(result.passages.length)],
     ["Passages cited", String(result.cited.length)],
@@ -188,12 +203,38 @@ function clampTopK(value: string): number {
 }
 
 function ControlsTab() {
-  const { topK, setTopK, renderMarkdown, setRenderMarkdown } = useChat();
+  const { topK, setTopK, renderMarkdown, setRenderMarkdown, memory, setMemory } = useChat();
   const seg = "rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors duration-200";
   const on = "bg-accent text-white dark:text-[#0B1220]";
 
   return (
     <div className="flex flex-col gap-4 text-sm">
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground">Conversation memory</span>
+        <div role="group" aria-label="Conversation memory" className="glass inline-flex w-fit rounded-xl p-0.5">
+          <button
+            type="button"
+            aria-pressed={memory}
+            onClick={() => setMemory(true)}
+            className={`${seg} ${memory ? on : "text-muted-foreground"}`}
+          >
+            On
+          </button>
+          <button
+            type="button"
+            aria-pressed={!memory}
+            onClick={() => setMemory(false)}
+            className={`${seg} ${!memory ? on : "text-muted-foreground"}`}
+          >
+            Off
+          </button>
+        </div>
+        <span className="text-xs text-muted-foreground">
+          Sends up to 6 earlier turns of the branch you&apos;re viewing, so follow-ups like &ldquo;turn that
+          into bullets&rdquo; work.
+        </span>
+      </div>
+
       <div className="flex flex-col gap-1.5">
         <span className="text-muted-foreground">Answer formatting</span>
         <div role="group" aria-label="Answer formatting" className="glass inline-flex w-fit rounded-xl p-0.5">
