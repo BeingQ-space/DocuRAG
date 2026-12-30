@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 6 classes, and 8 functions.
+P.S. File contains 3 sections, 6 classes, and 9 functions.
 """
 
 
@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field  # request/response validation
 
 from . import agent
 from . import pipeline as rag
+from . import stats
 
 
 ########################################################################
@@ -377,3 +378,26 @@ def list_models():
         "default": {"provider": default_provider, "model": default_model},
         "providers": providers,
     }
+
+
+# FUNCTION 9
+@app.get("/stats")
+def get_stats():
+    """
+    System, accelerator, and document-index statistics for the Insights dashboard.
+
+    Returns:
+        Sections "system", "accelerators", and "index". A section that fails
+        comes back as {"error": ...} instead of failing the whole request.
+    """
+
+    out = {}
+    for key, collect in (("system", stats.system_stats),
+                         ("accelerators", stats.accelerator_stats),
+                         ("index", stats.index_stats)):
+        try:
+            out[key] = collect()
+        except Exception as e:
+            out[key] = {"error": str(e)}
+
+    return out

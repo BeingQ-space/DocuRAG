@@ -95,8 +95,18 @@ function ModelPicker() {
 }
 
 export function Sidebar() {
-  const { conversations, activeId, newChat, selectChat, reveal } = useChat();
-  const [collapsed, setCollapsed] = useState(false);
+  const {
+    conversations,
+    activeId,
+    newChat,
+    selectChat,
+    deleteChat,
+    saveStatus,
+    reveal,
+    sidebarCollapsed: collapsed,
+    setSidebarCollapsed: setCollapsed,
+  } = useChat();
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -129,7 +139,7 @@ export function Sidebar() {
             type="button"
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-expanded={!collapsed}
-            onClick={() => setCollapsed((c) => !c)}
+            onClick={() => setCollapsed(!collapsed)}
             className="glass flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition active:scale-95"
           >
             <svg
@@ -210,16 +220,44 @@ export function Sidebar() {
         ) : (
         <ul inert={collapsed} className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto text-sm ${fade}`}>
           {conversations.map((c) => (
-            <li key={c.id}>
+            <li key={c.id} className="group relative">
               <button
                 type="button"
                 onClick={() => selectChat(c.id)}
                 aria-current={c.id === activeId ? "true" : undefined}
-                className={`w-full truncate rounded-lg px-3 py-2.5 text-left transition-colors duration-200 ${
+                className={`w-full truncate rounded-lg py-2.5 pl-3 pr-10 text-left transition-colors duration-200 ${
                   c.id === activeId ? "bg-accent/10 font-semibold" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 {c.title}
+              </button>
+              {/* Two-step delete: first click arms it, second click deletes. */}
+              <button
+                type="button"
+                aria-label={confirmDelete === c.id ? `Confirm delete ${c.title}` : `Delete ${c.title}`}
+                title={confirmDelete === c.id ? "Click again to delete" : "Delete chat"}
+                onClick={() => {
+                  if (confirmDelete === c.id) {
+                    deleteChat(c.id);
+                    setConfirmDelete(null);
+                  } else {
+                    setConfirmDelete(c.id);
+                    setTimeout(() => setConfirmDelete((d) => (d === c.id ? null : d)), 3000);
+                  }
+                }}
+                className={`absolute right-1 top-1/2 flex h-8 -translate-y-1/2 items-center justify-center rounded-md px-2 text-xs font-semibold transition duration-200 focus:opacity-100 group-hover:opacity-100 motion-reduce:transition-none ${
+                  confirmDelete === c.id
+                    ? "bg-red-500/15 text-red-500 opacity-100"
+                    : "text-muted-foreground opacity-0 hover:text-red-500"
+                }`}
+              >
+                {confirmDelete === c.id ? (
+                  "Delete?"
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                )}
               </button>
             </li>
           ))}
@@ -227,6 +265,13 @@ export function Sidebar() {
         )}
 
         <div inert={collapsed} className={`mt-auto ${fade}`}>
+          {saveStatus !== "ok" && (
+            <p role="status" className="mb-3 text-xs text-amber-600 dark:text-amber-400">
+              {saveStatus === "trimmed"
+                ? "Browser storage is nearly full: passage texts of other chats weren't saved."
+                : "Couldn't save chats: browser storage is full. Delete some chats."}
+            </p>
+          )}
           <h2 className="mb-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">Model</h2>
           <ModelPicker />
         </div>
