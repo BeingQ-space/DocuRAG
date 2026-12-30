@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-labelledby="pipe-title pipe-desc">
+  <title id="pipe-title">How DocuRAG adds documents and answers questions</title>
+  <desc id="pipe-desc">Adding documents: PDFs are fingerprinted so unchanged files are skipped, split into overlapping chunks, embedded on device, and stored in the vector index. Answering: a question (with earlier turns as memory) is routed; small talk gets a chat reply with no search, otherwise the top passages are retrieved, the model answers with numbered citations (agentic mode can search again), and a citation check flags weak or missing support before the cited answer is shown.</desc>
+  <style>
+    .bg { fill: #F4F7F5; }
+    .band { fill: #FFFFFF; fill-opacity: 0.55; stroke: #DCE6DF; stroke-width: 1.2; }
+    .card { fill: #FFFFFF; stroke: #D3DED6; stroke-width: 1.5; }
+    .soft { fill: #E5EEE8; }
+    .ink { fill: #1D2A23; }
+    .muted { fill: #5C6D64; }
+    .accent { fill: #4C8760; }
+    .accent-stroke { stroke: #4C8760; }
+    .amber { fill: #C2862C; }
+    .amber-soft { fill: #F6E9D2; }
+    .white { fill: #FFFFFF; }
+    .cut { fill: none; stroke: #FFFFFF; stroke-width: 2.5; }
+    .flow { stroke: #4C8760; stroke-width: 2; fill: none; }
+    .loop { stroke: #7F958A; stroke-width: 2; stroke-dasharray: 6 6; fill: none; }
+    .tick { fill: none; stroke: #FFFFFF; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .lane { font-size: 18px; font-weight: 600; }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12.5px; }
+    .chip { font-size: 11px; font-weight: 700; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #131B17; }
+      .band { fill: #18221D; fill-opacity: 1; stroke: #26352D; }
+      .card { fill: #1B2620; stroke: #304238; }
+      .soft { fill: #22322A; }
+      .ink { fill: #E3ECE6; }
+      .muted { fill: #9AAEA3; }
+      .accent { fill: #7CBB90; }
+      .accent-stroke { stroke: #7CBB90; }
+      .amber { fill: #E0A54B; }
+      .amber-soft { fill: #3A2F1E; }
+      .white { fill: #131B17; }
+      .cut { stroke: #1B2620; }
+      .flow { stroke: #7CBB90; }
+      .loop { stroke: #6E867A; }
+      .tick { stroke: #131B17; }
+    }
+  </style>
+  <defs>
+    <marker id="pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" class="accent"/>
+    </marker>
+    <marker id="pl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" class="muted"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="1200" height="700" rx="18"/>
+
+  <!-- ============ lane 1: adding documents ============ -->
+  <rect class="band" x="20" y="20" width="1160" height="226" rx="16"/>
+  <text class="lane ink" x="44" y="56">Adding documents</text>
+
+  <!-- PDFs -->
+  <g transform="translate(60 80)">
+    <rect class="card" width="170" height="134" rx="14"/>
+    <rect class="soft" x="66" y="16" width="44" height="56" rx="4"/>
+    <rect class="card" x="58" y="24" width="44" height="56" rx="4"/>
+    <path class="accent" d="M88 24 h14 v14 z"/>
+    <rect class="muted" x="64" y="44" width="28" height="3" rx="1.5"/><rect class="muted" x="64" y="52" width="30" height="3" rx="1.5"/><rect class="muted" x="64" y="60" width="20" height="3" rx="1.5"/>
+    <text class="h ink" x="85" y="112" text-anchor="middle">Your PDFs</text>
+  </g>
+  <!-- fingerprint -->
+  <g transform="translate(278 80)">
+    <rect class="card" width="170" height="134" rx="14"/>
+    <circle class="accent" cx="85" cy="50" r="30"/>
+    <path class="tick" d="M71 51 l9 9 l18 -19"/>
+    <text class="h ink" x="85" y="106" text-anchor="middle">Skip unchanged</text>
+    <text class="s muted" x="85" y="124" text-anchor="middle">SHA-256 manifest</text>
+  </g>
+  <!-- chunks -->
+  <g transform="translate(496 80)">
+    <rect class="card" width="170" height="134" rx="14"/>
+    <rect class="accent" x="40" y="22" width="40" height="18" rx="4"/>
+    <rect class="accent" x="86" y="22" width="44" height="18" rx="4" opacity="0.75"/>
+    <rect class="accent" x="40" y="46" width="52" height="18" rx="4" opacity="0.6"/>
+    <rect class="accent" x="98" y="46" width="32" height="18" rx="4" opacity="0.85"/>
+    <text class="h ink" x="85" y="106" text-anchor="middle">Split into chunks</text>
+    <text class="s muted" x="85" y="124" text-anchor="middle">overlapping</text>
+  </g>
+  <!-- embed -->
+  <g transform="translate(714 80)">
+    <rect class="card" width="170" height="134" rx="14"/>
+    <g class="accent"><circle cx="58" cy="34" r="6"/><circle cx="80" cy="24" r="6"/><circle cx="104" cy="38" r="6"/><circle cx="68" cy="58" r="6"/><circle cx="96" cy="66" r="6"/><circle cx="120" cy="56" r="6"/></g>
+    <text class="h ink" x="85" y="106" text-anchor="middle">Embed</text>
+    <text class="s muted" x="85" y="124" text-anchor="middle">on device</text>
+  </g>
+  <!-- index -->
+  <g transform="translate(932 80)">
+    <rect class="card" width="170" height="134" rx="14"/>
+    <ellipse class="accent" cx="85" cy="26" rx="28" ry="9"/>
+    <path class="accent" d="M57 26 v44 a28 9 0 0 0 56 0 v-44 a28 9 0 0 1 -56 0 z"/>
+    <path class="cut" d="M57 41 a28 9 0 0 0 56 0 M57 55 a28 9 0 0 0 56 0"/>
+    <text class="h ink" x="85" y="106" text-anchor="middle">Vector index</text>
+    <text class="s muted" x="85" y="124" text-anchor="middle">Chroma</text>
+  </g>
+  <path class="flow" d="M230 147 H272" marker-end="url(#pa)"/>
+  <path class="flow" d="M448 147 H490" marker-end="url(#pa)"/>
+  <path class="flow" d="M666 147 H708" marker-end="url(#pa)"/>
+  <path class="flow" d="M884 147 H926" marker-end="url(#pa)"/>
+
+  <!-- ============ lane 2: answering ============ -->
+  <rect class="band" x="20" y="266" width="1160" height="414" rx="16"/>
+  <text class="lane ink" x="44" y="302">Answering a question</text>
+
+  <!-- question -->
+  <g transform="translate(46 344)">
+    <rect class="card" width="150" height="134" rx="14"/>
+    <path class="accent" d="M38 20 h74 a12 12 0 0 1 12 12 v30 a12 12 0 0 1 -12 12 h-42 l-16 14 v-14 h-16 a12 12 0 0 1 -12 -12 v-30 a12 12 0 0 1 12 -12 z"/>
+    <text class="h white" x="75" y="55" text-anchor="middle" style="font-size:24px">?</text>
+    <text class="h ink" x="75" y="116" text-anchor="middle">Question</text>
+  </g>
+  <!-- memory pill -->
+  <g transform="translate(46 500)">
+    <rect class="soft" width="150" height="34" rx="17"/>
+    <text class="s ink" x="75" y="22" text-anchor="middle">+ earlier turns</text>
+  </g>
+  <path class="loop" d="M121 500 V484" marker-end="url(#pl)"/>
+
+  <!-- route diamond -->
+  <g transform="translate(287 411)">
+    <rect class="accent" x="-48" y="-48" width="96" height="96" rx="14" transform="rotate(45)"/>
+    <text class="h white" x="0" y="-2" text-anchor="middle">Docs</text>
+    <text class="h white" x="0" y="16" text-anchor="middle">needed?</text>
+  </g>
+
+  <!-- no-search branch -->
+  <g transform="translate(212 560)">
+    <rect class="card" width="150" height="96" rx="14"/>
+    <path class="soft" d="M28 18 h70 a10 10 0 0 1 10 10 v20 a10 10 0 0 1 -10 10 h-40 l-12 10 v-10 h-18 a10 10 0 0 1 -10 -10 v-20 a10 10 0 0 1 10 -10 z"/>
+    <rect class="muted" x="34" y="30" width="54" height="4" rx="2"/><rect class="muted" x="34" y="40" width="36" height="4" rx="2"/>
+    <text class="h ink" x="75" y="88" text-anchor="middle">Chat reply</text>
+  </g>
+  <path class="flow" d="M196 411 H214" marker-end="url(#pa)"/>
+  <path class="flow" d="M287 484 V554" marker-end="url(#pa)"/>
+  <text class="s muted" x="297" y="524">no search</text>
+
+  <!-- retrieve -->
+  <g transform="translate(392 344)">
+    <rect class="card" width="150" height="134" rx="14"/>
+    <rect class="soft" x="22" y="18" width="84" height="20" rx="5"/><text class="chip accent" x="32" y="32">[1]</text>
+    <rect class="soft" x="22" y="42" width="84" height="20" rx="5"/><text class="chip accent" x="32" y="56">[2]</text>
+    <rect class="soft" x="22" y="66" width="84" height="20" rx="5"/><text class="chip accent" x="32" y="80">[3]</text>
+    <circle cx="112" cy="58" r="18" class="card" style="stroke-width:4" />
+    <circle cx="112" cy="58" r="18" fill="none" class="accent-stroke" style="stroke-width:4"/>
+    <path d="M125 71 l12 12" class="accent-stroke" style="stroke-width:5;stroke-linecap:round"/>
+    <text class="h ink" x="75" y="116" text-anchor="middle">Top passages</text>
+  </g>
+  <path class="flow" d="M352 411 H386" marker-end="url(#pa)"/>
+
+  <!-- answer with [n] -->
+  <g transform="translate(584 344)">
+    <rect class="card" width="150" height="134" rx="14"/>
+    <rect class="soft" x="20" y="20" width="110" height="64" rx="8"/>
+    <rect class="muted" x="30" y="32" width="58" height="4" rx="2"/><rect class="accent" x="92" y="28" width="22" height="12" rx="3"/>
+    <rect class="muted" x="30" y="48" width="44" height="4" rx="2"/><rect class="accent" x="78" y="44" width="22" height="12" rx="3"/>
+    <rect class="muted" x="30" y="64" width="70" height="4" rx="2"/>
+    <text class="h ink" x="75" y="116" text-anchor="middle">Answer with [n]</text>
+  </g>
+  <path class="flow" d="M542 411 H578" marker-end="url(#pa)"/>
+  <!-- agentic loop -->
+  <path class="loop" d="M640 340 C 620 304, 500 304, 478 336" marker-end="url(#pl)"/>
+  <text class="s muted" x="560" y="300" text-anchor="middle">agentic: search again</text>
+
+  <!-- citation check -->
+  <g transform="translate(776 344)">
+    <rect class="card" width="150" height="134" rx="14"/>
+    <circle class="accent" cx="42" cy="36" r="13"/><path class="tick" d="M36 36 l4 4 l8 -8"/>
+    <rect class="soft" x="62" y="31" width="64" height="10" rx="5"/>
+    <circle class="amber" cx="42" cy="70" r="13"/><rect class="white" x="40.5" y="62" width="3" height="10" rx="1.5"/><circle class="white" cx="42" cy="76" r="1.8"/>
+    <rect class="amber-soft" x="62" y="65" width="64" height="10" rx="5"/>
+    <text class="h ink" x="75" y="116" text-anchor="middle">Citation check</text>
+  </g>
+  <path class="flow" d="M734 411 H770" marker-end="url(#pa)"/>
+
+  <!-- cited answer -->
+  <g transform="translate(968 344)">
+    <rect class="card" width="186" height="134" rx="14"/>
+    <rect class="muted" x="20" y="22" width="96" height="4" rx="2"/><rect class="accent" x="120" y="17" width="22" height="13" rx="3"/>
+    <rect class="muted" x="20" y="38" width="130" height="4" rx="2"/>
+    <rect class="muted" x="20" y="54" width="70" height="4" rx="2"/><rect class="accent" x="94" y="49" width="22" height="13" rx="3"/>
+    <rect class="soft" x="20" y="70" width="64" height="16" rx="8"/><rect class="soft" x="90" y="70" width="64" height="16" rx="8"/>
+    <text class="h ink" x="93" y="116" text-anchor="middle">Cited answer</text>
+  </g>
+  <path class="flow" d="M926 411 H962" marker-end="url(#pa)"/>
+</svg>

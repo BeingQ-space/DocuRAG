@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { PROVIDER_LABEL, useChat, type AskResult, type TraceStep } from "./chat-context";
 
 const TABS = ["Trace", "Citations", "Backend", "Controls"] as const;
@@ -22,7 +22,7 @@ export function ActivityPanel() {
     >
       {/* Fixed-width contents: the panel's width animates and clips them. */}
       <div className="flex min-h-0 w-[300px] flex-1 flex-col gap-5 overflow-y-auto p-5">
-        <div className="-ml-2.5 flex items-start gap-3">
+        <div className="-ml-2.5 flex items-center gap-3">
           <button
             type="button"
             aria-label={collapsed ? "Expand panel" : "Collapse panel"}
@@ -43,22 +43,34 @@ export function ActivityPanel() {
               <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
-          <div role="tablist" aria-label="Activity view" inert={collapsed} className={`flex flex-wrap gap-3 pt-2.5 ${fade}`}>
-            {TABS.map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={tab === t}
-                onClick={() => setTab(t)}
-                className={`border-b-2 pb-1.5 text-sm transition-colors duration-200 ${
-                  tab === t ? "border-accent font-bold text-accent" : "border-transparent font-semibold text-muted-foreground"
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
+          <h2 inert={collapsed} className={`text-sm font-bold ${fade}`}>
+            Activity
+          </h2>
+        </div>
+
+        {/* Same segmented style as the Chat | Terminal switch, in four equal columns. */}
+        <div
+          role="tablist"
+          aria-label="Activity view"
+          inert={collapsed}
+          className={`glass grid grid-cols-4 gap-0.5 rounded-xl p-0.5 ${fade}`}
+        >
+          {TABS.map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              className={`rounded-lg px-1 py-1.5 text-xs transition-colors duration-200 motion-reduce:transition-none ${
+                tab === t
+                  ? "bg-accent font-bold text-white dark:text-[#0B1220]"
+                  : "font-semibold text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t}
+            </button>
+          ))}
         </div>
 
         <div inert={collapsed} className={fade}>
@@ -238,64 +250,89 @@ function clampTopK(value: string): number {
   return Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 5;
 }
 
+// A sliding on/off switch with its label and a short explanation.
+function SwitchRow({
+  label,
+  checked,
+  onChange,
+  hint,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  hint: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor={id} className="text-muted-foreground">
+          {label}
+        </label>
+        <button
+          id={id}
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          onClick={() => onChange(!checked)}
+          className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none ${
+            checked ? "bg-accent" : "bg-muted-foreground/30"
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 motion-reduce:transition-none ${
+              checked ? "translate-x-[22px]" : "translate-x-0.5"
+            }`}
+          />
+        </button>
+      </div>
+      <span className="text-xs text-muted-foreground">{hint}</span>
+    </div>
+  );
+}
+
 function ControlsTab() {
-  const { topK, setTopK, renderMarkdown, setRenderMarkdown, memory, setMemory, smallTalk, setSmallTalk } = useChat();
+  const {
+    topK,
+    setTopK,
+    renderMarkdown,
+    setRenderMarkdown,
+    memory,
+    setMemory,
+    smallTalk,
+    setSmallTalk,
+    agentic,
+    setAgentic,
+  } = useChat();
   const seg = "rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors duration-200";
   const on = "bg-accent text-white dark:text-[#0B1220]";
 
   return (
     <div className="flex flex-col gap-4 text-sm">
-      <div className="flex flex-col gap-1.5">
-        <span className="text-muted-foreground">Conversation memory</span>
-        <div role="group" aria-label="Conversation memory" className="glass inline-flex w-fit rounded-xl p-0.5">
-          <button
-            type="button"
-            aria-pressed={memory}
-            onClick={() => setMemory(true)}
-            className={`${seg} ${memory ? on : "text-muted-foreground"}`}
-          >
-            On
-          </button>
-          <button
-            type="button"
-            aria-pressed={!memory}
-            onClick={() => setMemory(false)}
-            className={`${seg} ${!memory ? on : "text-muted-foreground"}`}
-          >
-            Off
-          </button>
-        </div>
-        <span className="text-xs text-muted-foreground">
-          Sends up to 6 earlier turns of the branch you&apos;re viewing, so follow-ups like &ldquo;turn that
-          into bullets&rdquo; work.
-        </span>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <span className="text-muted-foreground">Skip search for small talk</span>
-        <div role="group" aria-label="Skip search for small talk" className="glass inline-flex w-fit rounded-xl p-0.5">
-          <button
-            type="button"
-            aria-pressed={smallTalk}
-            onClick={() => setSmallTalk(true)}
-            className={`${seg} ${smallTalk ? on : "text-muted-foreground"}`}
-          >
-            On
-          </button>
-          <button
-            type="button"
-            aria-pressed={!smallTalk}
-            onClick={() => setSmallTalk(false)}
-            className={`${seg} ${!smallTalk ? on : "text-muted-foreground"}`}
-          >
-            Off
-          </button>
-        </div>
-        <span className="text-xs text-muted-foreground">
-          A quick extra model call decides whether a message needs your documents, so greetings and questions about
-          DocuRAG get a straight answer. Single-pass only; agentic mode decides on its own.
-        </span>
-      </div>
+      <SwitchRow
+        label="Agentic mode"
+        checked={agentic}
+        onChange={setAgentic}
+        hint="The model decides whether and what to search, and can search again. Slower; each step shows in Trace."
+      />
+      <SwitchRow
+        label="Conversation memory"
+        checked={memory}
+        onChange={setMemory}
+        hint={
+          <>
+            Sends up to 6 earlier turns of the branch you&apos;re viewing, so follow-ups like &ldquo;turn that into
+            bullets&rdquo; work.
+          </>
+        }
+      />
+      <SwitchRow
+        label="Skip search for small talk"
+        checked={smallTalk}
+        onChange={setSmallTalk}
+        hint="A quick extra model call decides whether a message needs your documents. Single-pass only; agentic mode decides on its own."
+      />
 
       <div className="flex flex-col gap-1.5">
         <span className="text-muted-foreground">Answer formatting</span>
@@ -329,7 +366,7 @@ function ControlsTab() {
             step={1}
             value={topK}
             onChange={(e) => setTopK(clampTopK(e.target.value))}
-            className="flex-1"
+            className="flex-1 accent-accent"
           />
           <input
             type="number"
@@ -343,31 +380,6 @@ function ControlsTab() {
           />
         </div>
       </div>
-
-      <div className="flex flex-col gap-1.5 opacity-60">
-        <span className="text-muted-foreground">Temperature (not connected yet)</span>
-        <div className="flex items-center gap-3">
-          <input type="range" min={0} max={1} step={0.1} defaultValue={0.3} disabled className="flex-1" />
-          <input
-            type="number"
-            min={0}
-            max={1}
-            step={0.1}
-            defaultValue={0.3}
-            disabled
-            aria-label="Temperature, exact value"
-            className="glass w-16 rounded-lg px-2 py-1 text-right"
-          />
-        </div>
-      </div>
-
-      <label className="flex flex-col gap-1.5 opacity-60">
-        <span className="text-muted-foreground">Response style (not connected yet)</span>
-        <select disabled className="glass w-full rounded-lg px-3 py-2">
-          <option>Concise</option>
-          <option>Detailed</option>
-        </select>
-      </label>
     </div>
   );
 }

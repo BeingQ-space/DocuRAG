@@ -16,7 +16,7 @@
 """
 Gradio interface for Document-based Q&A RAG pipeline.
 
-Wraps the rag_pipeline module in a web UI with three tabs:
+Wraps the core pipeline (docurag.core) in a web UI with three tabs:
 - Ask (query + grounded, cited answers with retrieved passages)
 - History (session Q&A with copy/clear/export), and
 - Model (runtime provider/model selection). API keys entered here
@@ -33,8 +33,8 @@ from pathlib import Path
 
 import gradio as gr
 
-from . import agent
-from . import pipeline as rag
+from ..core import agent
+from ..core import pipeline as rag
 
 ########################################################################
 MAX_CHUNKS = 10             # max passage boxes pre-built

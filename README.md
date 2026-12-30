@@ -1,115 +1,212 @@
 # DocuRAG
+
+[![CI](https://github.com/BeingQ-space/DocuRAG/actions/workflows/ci.yml/badge.svg)](https://github.com/BeingQ-space/DocuRAG/actions/workflows/ci.yml)
+![Python 3.14](https://img.shields.io/badge/python-3.14-4C8760)
+![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-4C8760)
+
 A private, locally-run web application that answers questions about your own collection of PDF documents (of any domain) and backs every answer with inline citations to the exact source passages it used.
 
-## Purpose
-Modern LLMs pose two problems:
-1. Lack of access to new, private, or confidential data, and
-2. Hallucination
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark.png">
+    <img src="docs/media/app-light.png" alt="DocuRAG answering a question with numbered citations, the retrieved passages in the right panel, and chats in the sidebar" width="900">
+  </picture>
+  <br><sub>Answers shown are from Claude Sonnet 5. Local models work too; see <a href="#known-limitations">known limitations</a>.</sub>
+</p>
 
-Retrieval Augmented Generation (RAG) solves those problems by retrieving the relevant passages from your documents first, then asks the model to answer using only those passages, with numbered citations, so you can verify every claim against the original text.
+## Why DocuRAG
+Language models don't know what's in your private documents, and when they don't know, they can still answer with confidence. DocuRAG uses retrieval-augmented generation (RAG) to close both gaps: it finds the relevant passages in your own PDFs, has the model answer only from them, and cites each claim so it can be checked against the source. With a local model, none of it leaves your machine.
+
+## A look around
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/app-chat.png" alt="Chat with a cited answer and a citation check note"><br><sub><b>Chat.</b> Cited answers, the passages behind them, and a check that flags weak or missing support.</sub></td>
+    <td width="50%"><img src="docs/media/app-documents.png" alt="Documents page with upload area and index status per PDF"><br><sub><b>Documents.</b> Drop in PDFs and see what's indexed, changed, or missing.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/media/app-database.png" alt="Database page testing retrieval with ranked passages and distances"><br><sub><b>Database.</b> Browse every chunk, or test what retrieval finds for any question.</sub></td>
+    <td width="50%"><img src="docs/media/app-insights.png" alt="Insights dashboard with system, model, index, and usage cards"><br><sub><b>Insights.</b> CPU, memory, disk, GPU share of local models, and your usage per model (sample data).</sub></td>
+  </tr>
+</table>
 
 ## Features
-- **Grounded answers with verifiable citations.** Each answer carries inline `[n]` markers that map to the retrieved passages shown beneath it, so you can check any claim against its source.
-- **Two ways to answer questions.** Single-pass mode always retrieves a fixed number of passages. Agentic mode lets the model decide whether to search, what to search for, and whether it needs another search, while recording each decision in a step-by-step trace.
-- **Bring your own PDFs.** Drop unencrypted PDFs into a folder or upload them (multiple at once) through the interface.
-- **Incremental ingestion.** A SHA-256 manifest tracks which files have already been indexed, so unchanged docs are never re-embedded on subsequent runs.
-- **Multi-LLM provider compatible.** Switch between cloud and fully local models at runtime from the Model tab, without touching the code.
-- **REST API.** Same pipeline is exposed over HTTP with interactive docs.
-- **Runs in Docker.** One image serves either the web interface or the API.
-- **Session tools.** Query history with per-entry copy and clear or export to Markdown or plain text.
-- **Privacy first.** API keys entered in the UI stay in session memory only and aren't written to disk or logged. With a local model, no data leaves your machine.
+- **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages, so any claim can be checked against its source.
+- **A citation check on every answer.** Claims whose cited passage shares few of their key words are flagged, and so are factual statements with no citation at all.
+- **Small talk stays small.** A quick routing step answers greetings and questions about DocuRAG itself without searching your documents. Small local models get a constrained output format so they route reliably too.
+- **Two ways to answer.** Single-pass retrieves a fixed number of passages. Agentic mode lets the model decide whether, what, and how often to search, with every step in a trace.
+- **Conversations with memory.** Follow-up questions understand earlier turns. Edit a question or retry an answer to get a new version (arrows flip between them), and search across all chats.
+- **Bring your own PDFs.** Upload or drag and drop. A SHA-256 manifest skips unchanged files, and re-indexing a changed file replaces its old passages instead of duplicating them.
+- **Look inside the index.** Browse stored chunks and test retrieval with distance scores.
+- **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer.
+- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored.
+- **Extras.** Back up and restore chats in Settings, timestamps on hover, a message box that grows as you type, a terminal view, copy or download chats as Markdown or text, light and dark themes, a stop button, a REST API with interactive docs, and the original Gradio interface.
 
-## Under the Hood
-Below are the exact steps the application follows to process the questions.
+## How it works
 
-**Ingestion (both modes):**
-1. **Ingest.** PDFs are parsed and split into overlapping ~500-character chunks.
-2. **Embed & store.** Chunks are embedded with a sentence-transformer model and stored in a persistent ChromaDB index. A manifest records file hashes so re-running only processes new or changed files.
+<p align="center">
+  <img src="docs/media/pipeline.svg" alt="Adding documents: fingerprint, chunk, embed, store. Answering: route, retrieve, answer with citations, check" width="900">
+</p>
 
-**Single-pass mode (`rag_pipeline.answer_with_citations`):**
-3. **Retrieve.** A question is embedded and the most similar chunks are pulled from the index.
-4. **Generate.** The retrieved passages and the question go to the chosen LLM, which is instructed to answer only from the provided context and cite each claim by passage number.
+Every answer can be traced back through this flow: the right panel in the app shows the search query, the retrieved passages, and (in agentic mode) each decision the model made.
 
-**Agentic mode (`agent_pipeline.answer_with_agent`):**
-3. **Decide.** The model is given a `search_documents` tool and chooses whether to call it, which query to run, and how many passages to retrieve. Its search query may differ from the user's original wording.
-4. **Loop.** Tool results are fed back to the model, which is then invoked again. It may search again to improve a weak query or address a separate part of the question. This continues until the model answers or reaches the iteration limit.
-5. **Trace.** Each step is recorded, including the tool used, its arguments, and the iteration in which it was called.
+## Architecture
 
-## Getting Started
-### Tested Environment & Dependencies
-- **OS:** MacOS
-- **IDE:** VSCodium
-- **Interpreter:** Python 3.14 (newest version all dependencies support; onnxruntime has no 3.15 build yet)
-- **Core dependencies:**
-```
-langchain                   # orchestration
-langchain-community         # PyPDFLoader
-langchain-core              # prompts, documents
-langchain-text-splitters    # chunking
-langchain-huggingface       # embeddings
-langchain-chroma            # vector store wrapper
-langchain-anthropic         # Claude
-langchain-ollama            # local models
-chromadb                    # vector database engine
-sentence-transformers       # embedding model
-pypdf                       # PDF parsing
-gradio                      # web UI
-python-dotenv               # .env loading
-```
+<p align="center">
+  <img src="docs/media/architecture.svg" alt="Web app and Gradio UI talk to the engine; the engine uses Chroma, your PDFs, local embeddings, and a local or optional cloud model" width="900">
+</p>
 
-### Setup
+The engine (`docurag/core`) has no web code: the FastAPI server and the Gradio UI are thin layers over the same functions.
+
+## In the terminal
+
+<p align="center">
+  <img src="docs/media/terminal-demo.gif" alt="Terminal: checking health, a small-talk question answered without search, a cited answer, and ranked retrieval results" width="900">
+</p>
+
+The same engine over HTTP, recorded with Claude Sonnet 5 (each answer names its model). The demo is a [VHS](https://github.com/charmbracelet/vhs) script; re-record it with `vhs docs/demo.tape` while the API is running.
+
+## Getting started
+
+### You'll need
+- **[uv](https://docs.astral.sh/uv/)**, which installs Python 3.14 for you (pinned in `.python-version`; onnxruntime has no 3.15 build yet)
+- **Node.js 22** for the web app
+- **[Ollama](https://ollama.com)** for fully local answers (`ollama pull llama3.2`), or an Anthropic API key
+- *Optional:* Docker
+
+Tested on macOS with VSCodium.
+
+### Run it
 ```zsh
-# 1. Clone and enter the repo
-git clone <repo-url>
-cd <repo>
+git clone https://github.com/BeingQ-space/DocuRAG.git
+cd DocuRAG
+cp .env.example .env        # add ANTHROPIC_API_KEY, or set USE_OLLAMA=1 for local only
+uv sync
 
-# 2. Create a virtual environment
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+# terminal 1: the API
+uv run uvicorn docurag.api:app --reload --port 8000
 
-# 3. Install dependencies
-pip install -r requirements.txt
-# (or install the core packages directly as shown below)
-pip install langchain langchain-community langchain-core langchain-text-splitters langchain-huggingface langchain-chroma langchain-anthropic langchain-ollama chromadb sentence-transformers pypdf python-dotenv gradio
-
-# 4. Configure credentials
-cp .env.example .env
-# then edit .env and add your ANTHROPIC_API_KEY (or set USE_OLLAMA=1 for local)
-# alternatively (if you prefer to avoid using .env), from the Model tab: 
-#   - select the provider and enter API, or 
-#   - download local model (like llama3.2), select the provider (Ollama), and enter the model name
+# terminal 2: the web app
+cd frontend && npm ci && npm run dev
 ```
-If a PDF fails to parse with an AES-encryption error, install crypto support:
-`pip install "pypdf[crypto]"`.
+Open **http://localhost:3000** (use `localhost`, not `127.0.0.1`: the API only accepts requests from that origin). Add PDFs on the Documents page, or put them in `pdf_db/` and click **Index now**.
 
-### Usage
-Put some PDFs in `./pdf_db/` (or upload them later through the UI), then pick one of the two:
-**Command line (pipeline test only):**
-```zsh
-python rag_pipeline.py
+### Other ways to run it
+| | Command | Opens |
+|---|---|---|
+| Gradio UI | `uv run python app.py` | http://127.0.0.1:7860 |
+| Gradio UI with demo PDFs | `DEMO_MODE=1 uv run python app.py` | http://127.0.0.1:7860 |
+| Docker (API + Gradio) | `docker compose up --build` | :8000 and :7860 |
+| One question from the CLI | `QUERY="What is PHI?" uv run python -m docurag.core.pipeline` | prints retrieval and a cited answer |
+
+With Docker running, the web app from `npm run dev` works against it as usual.
+
+If a PDF fails with an AES encryption error, add crypto support: `uv add "pypdf[crypto]"`.
+
+## Configuration
+Everything is optional except a model: either an API key or Ollama.
+
+| Variable | What it does |
+|---|---|
+| `ANTHROPIC_API_KEY` | Enables Claude (the default provider) |
+| `ANTHROPIC_MODEL` | Overrides the default Claude model |
+| `USE_OLLAMA=1` | Makes the local Ollama model the default |
+| `OLLAMA_MODEL` | Default local model, e.g. `llama3.2` |
+| `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY` | Other providers (supported, not personally tested; need their `langchain-*` package) |
+| `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
+| `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2` |
+| `DEMO_MODE=1` | Gradio UI seeds and indexes the PDFs in `demo_docs/` |
+| `GRADIO_HOST`, `GRADIO_PORT` | Where the Gradio UI listens |
+| `NEXT_PUBLIC_API_URL` | Web app only: API address, default `http://localhost:8000` |
+
+See `.env.example` for the full annotated list, including telemetry switches.
+
+## API
+Interactive docs at **http://localhost:8000/docs** while the API runs.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Up, and whether anything is indexed |
+| `GET` | `/models` | Providers and models available right now |
+| `POST` | `/ask` | Answer a question (single-pass or agentic, with memory and routing) |
+| `GET` | `/documents` | Every PDF with its index status |
+| `POST` | `/documents` | Upload PDFs and index them |
+| `DELETE` | `/documents/{name}` | Remove a PDF, its passages, and its manifest entry |
+| `POST` | `/ingest` | Index new or changed PDFs in `pdf_db/` |
+| `GET` | `/database` | Collection summary |
+| `GET` | `/chunks` | Browse stored passages, filtered by document or text |
+| `GET` | `/search` | Test retrieval: ranked passages with distances |
+| `GET` | `/stats` | System, model, and index statistics |
+
+## Project structure
 ```
-**Web interface:**
-```zsh
-python gradio_app.py
+DocuRAG/
+├── docurag/                    Python package
+│   ├── core/                   the engine, no web code
+│   │   ├── pipeline.py         ingest, retrieve, route, answer, clean up
+│   │   ├── agent.py            tool-calling agent for agentic mode
+│   │   ├── library.py          documents (list, upload, delete) and index explorer
+│   │   └── stats.py            system, model, and index statistics
+│   ├── api/
+│   │   └── server.py           FastAPI server (runs as docurag.api:app)
+│   └── gradio_ui/
+│       └── interface.py        the original Gradio interface
+├── frontend/                   Next.js web app
+│   └── src/
+│       ├── app/                pages: chat, documents, database, insights, settings
+│       └── components/         UI, chat state, citation check, API helpers
+├── docs/
+│   ├── media/                  diagrams, screenshots, demo GIFs
+│   └── demo.tape               VHS script for the terminal demo
+├── demo_docs/                  sample PDFs for DEMO_MODE, credited in SOURCES.md
+├── app.py                      launches the Gradio UI
+├── Dockerfile                  one image: API or Gradio UI
+├── docker-compose.yml          runs both, with persistent volumes
+├── pyproject.toml, uv.lock    dependencies (uv)
+├── requirements.txt            exported from uv.lock, used by Docker
+└── .github/workflows/ci.yml    lint and checks on every pull request
 ```
-Then open the local URL it prints.
-To run fully offline with Ollama:
+`pdf_db/` and `chroma_db/` are created on first run and stay out of Git.
+
+## Development
 ```zsh
-# install Ollama, then:
-ollama pull llama3.2
-# in the app's Model tab: provider = ollama, model = llama3.2
+uv run ruff check .                                   # backend lint
+cd frontend && npm run lint && npx tsc --noEmit        # frontend lint and types
+```
+CI runs both on every pull request to `main`, cached to stay under two minutes. After changing Python dependencies, refresh the Docker requirements:
+```zsh
+uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements-txt -o requirements.txt
 ```
 
 ## Tech stack
-Python | LangChain (including tool calling) | ChromaDB | sentence-transformers (Hugging Face) | Gradio | Anthropic/Ollama and other LLM providers.
+<table>
+  <tr>
+    <td><b>Engine</b></td>
+    <td><img alt="Python" src="https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white"> <img alt="LangChain" src="https://img.shields.io/badge/LangChain-1C3C3C?style=flat-square&logo=langchain&logoColor=white"> <img alt="ChromaDB" src="https://img.shields.io/badge/ChromaDB-4C8760?style=flat-square"> <img alt="ONNX" src="https://img.shields.io/badge/ONNX-005CED?style=flat-square&logo=onnx&logoColor=white"> <img alt="pypdf" src="https://img.shields.io/badge/pypdf-4C8760?style=flat-square"></td>
+  </tr>
+  <tr>
+    <td><b>Interfaces</b></td>
+    <td><img alt="Next.js" src="https://img.shields.io/badge/Next.js-000000?style=flat-square&logo=nextdotjs&logoColor=white"> <img alt="React" src="https://img.shields.io/badge/React-087EA4?style=flat-square&logo=react&logoColor=white"> <img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind%20CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white"> <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white"> <img alt="Gradio" src="https://img.shields.io/badge/Gradio-F97316?style=flat-square&logo=gradio&logoColor=white"></td>
+  </tr>
+  <tr>
+    <td><b>Models</b></td>
+    <td><img alt="Claude" src="https://img.shields.io/badge/Claude-191919?style=flat-square&logo=anthropic&logoColor=white"> <img alt="Ollama" src="https://img.shields.io/badge/Ollama-000000?style=flat-square&logo=ollama&logoColor=white"> <img alt="OpenAI, Google, Mistral, Groq" src="https://img.shields.io/badge/OpenAI,%20Google,%20Mistral,%20Groq-5C6D64?style=flat-square"></td>
+  </tr>
+  <tr>
+    <td><b>Tooling</b></td>
+    <td><img alt="uv" src="https://img.shields.io/badge/uv-DE5FE9?style=flat-square&logo=uv&logoColor=white"> <img alt="Ruff" src="https://img.shields.io/badge/Ruff-D7FF64?style=flat-square&logo=ruff&logoColor=black"> <img alt="Docker" src="https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white"> <img alt="GitHub Actions" src="https://img.shields.io/badge/GitHub%20Actions-2088FF?style=flat-square&logo=githubactions&logoColor=white"> <img alt="VHS" src="https://img.shields.io/badge/VHS-4C8760?style=flat-square"></td>
+  </tr>
+</table>
 
 ## Known limitations
-- **Agentic mode is not yet in the web UI.** The Gradio Interface currently runs the single-pass pipeline only.
 - **Fixed-size chunking.** Chunks are split at ~500 characters regardless of meaning, which can cut sentences awkwardly or separate a table from its header.
-- **Citation numbers reset after each search.** In agentic mode, `[n]` refers to the passages returned by the latest search. If the model searches twice, `[1]` refers to the first passage in the second set of results rather than the first passage retrieved overall.
-- **Single-turn.** Each question is answered independently; conversational style is a probable planned addition.
-- **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement.
-- **PDF-only**. Other document formats (DOCX, HTML, plain text, etc.) are not yet ingested.
+- **The citation check is word overlap, not understanding.** Heavily paraphrased claims can be flagged, and a claim that passes isn't proven correct.
+- **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement. The same model needed a constrained output format before it could route small talk reliably.
+- **Chats live in one browser.** They're saved in the browser's local storage (about 5 MB) and aren't synced; use Settings to export a backup or move them to another browser.
+- **Stop is client-side.** It cancels the request in the browser, but the server finishes generating that answer in the background.
+- **Uploads index inside the request.** Large PDFs can take a while, with no progress bar.
+- **Docker covers the API and Gradio, not the web app,** and using an Ollama server on the host from inside a container needs network setup that hasn't been tested yet.
+- **PDF-only, text-only.** Other formats (DOCX, HTML, plain text) aren't ingested, and scanned image-only PDFs aren't read (no OCR).
 
 ## License
-Licensed under the Apache License 2.0 — see LICENSE.
+Licensed under the Apache License 2.0. See [LICENSE](LICENSE).

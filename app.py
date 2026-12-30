@@ -19,8 +19,8 @@ import os
 import shutil
 from pathlib import Path
 
-from docurag import pipeline as rag
-from docurag.ui import build_ui
+from docurag.core import pipeline as rag
+from docurag.gradio_ui import build_ui
 
 
 def seed_demo_docs():

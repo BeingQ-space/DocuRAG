@@ -28,7 +28,7 @@ jobs:
         run: uv run ruff check .
 
       - name: Import check
-        run: uv run python -c "import docurag.api, docurag.agent, docurag.pipeline, docurag.ui"
+        run: uv run python -c "import docurag.api, docurag.core.agent, docurag.core.library, docurag.core.pipeline, docurag.core.stats, docurag.gradio_ui"
 
   frontend:
     runs-on: ubuntu-latest
