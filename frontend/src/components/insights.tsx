@@ -203,7 +203,7 @@ function Rows({ rows }: { rows: [string, string][] }) {
       {rows.map(([k, v]) => (
         <div key={k} className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{k}</dt>
-          <dd className="break-all text-right font-semibold">{v}</dd>
+          <dd className="break-words text-right font-semibold">{v}</dd>
         </div>
       ))}
     </dl>

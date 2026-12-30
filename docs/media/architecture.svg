@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">DocuRAG architecture</title>
+  <desc id="arch-desc">Everything runs on your machine: the Next.js web app and the Gradio UI talk to the engine (directly or through the FastAPI server), which uses a Chroma vector index, your PDF folder, local ONNX embeddings, and a local Ollama model. Cloud models are optional and sit outside the machine boundary.</desc>
+  <style>
+    .bg { fill: #F4F7F5; }
+    .card { fill: #FFFFFF; stroke: #D3DED6; stroke-width: 1.5; }
+    .soft { fill: #E5EEE8; }
+    .ink { fill: #1D2A23; }
+    .muted { fill: #5C6D64; }
+    .accent { fill: #4C8760; }
+    .accent-stroke { stroke: #4C8760; }
+    .line { stroke: #7F958A; stroke-width: 2; fill: none; }
+    .boundary { fill: none; stroke: #4C8760; stroke-width: 2; stroke-dasharray: 9 7; }
+    .cloud { fill: #EDF1F6; stroke: #98A8BE; stroke-width: 1.5; }
+    .cloud-ink { fill: #4A5A70; }
+    .optional { stroke: #98A8BE; stroke-width: 2; stroke-dasharray: 6 6; fill: none; }
+    .white { fill: #FFFFFF; }
+    .cut { fill: none; stroke: #FFFFFF; stroke-width: 2.5; }
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .h { font-size: 17px; font-weight: 600; }
+    .s { font-size: 13px; }
+    .xs { font-size: 11.5px; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #131B17; }
+      .card { fill: #1B2620; stroke: #304238; }
+      .soft { fill: #22322A; }
+      .ink { fill: #E3ECE6; }
+      .muted { fill: #9AAEA3; }
+      .accent { fill: #7CBB90; }
+      .accent-stroke { stroke: #7CBB90; }
+      .line { stroke: #6E867A; }
+      .boundary { stroke: #7CBB90; }
+      .cloud { fill: #1C2330; stroke: #566780; }
+      .cloud-ink { fill: #A9B8CE; }
+      .optional { stroke: #566780; }
+      .white { fill: #131B17; }
+      .cut { stroke: #1B2620; }
+    }
+  </style>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" class="accent"/>
+    </marker>
+    <marker id="arr-opt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" class="cloud-ink"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1200" height="640" rx="18"/>
+
+  <!-- your machine -->
+  <rect class="boundary" x="28" y="34" width="884" height="574" rx="22"/>
+  <g transform="translate(52 50)">
+    <rect class="accent" x="0" y="2" width="22" height="14" rx="2.5"/>
+    <rect class="white" x="3" y="5" width="16" height="8" rx="1"/>
+    <rect class="accent" x="-4" y="17" width="30" height="3" rx="1.5"/>
+    <text class="h ink" x="36" y="16">Your machine</text>
+  </g>
+
+  <!-- web app (browser) -->
+  <g transform="translate(60 96)">
+    <rect class="card" width="210" height="150" rx="14"/>
+    <rect class="soft" x="12" y="12" width="186" height="96" rx="8"/>
+    <circle class="muted" cx="24" cy="22" r="3"/><circle class="muted" cx="34" cy="22" r="3"/><circle class="muted" cx="44" cy="22" r="3"/>
+    <rect class="card" x="24" y="36" width="96" height="16" rx="8"/>
+    <rect class="accent" x="86" y="58" width="100" height="16" rx="8"/>
+    <rect class="card" x="24" y="80" width="120" height="16" rx="8"/>
+    <text class="h ink" x="14" y="130">Web app</text>
+    <text class="s muted" x="196" y="130" text-anchor="end">Next.js</text>
+  </g>
+
+  <!-- gradio -->
+  <g transform="translate(60 430)">
+    <rect class="card" width="210" height="120" rx="14"/>
+    <rect class="soft" x="12" y="12" width="186" height="62" rx="8"/>
+    <rect class="accent" x="24" y="24" width="70" height="10" rx="5"/>
+    <rect class="card" x="24" y="42" width="160" height="22" rx="6"/>
+    <text class="h ink" x="14" y="100">Gradio UI</text>
+    <text class="s muted" x="196" y="100" text-anchor="end">classic</text>
+  </g>
+
+  <!-- API server -->
+  <g transform="translate(340 96)">
+    <rect class="card" width="220" height="150" rx="14"/>
+    <rect class="soft" x="16" y="16" width="188" height="24" rx="6"/>
+    <rect class="soft" x="16" y="46" width="188" height="24" rx="6"/>
+    <rect class="soft" x="16" y="76" width="188" height="24" rx="6"/>
+    <circle class="accent" cx="32" cy="28" r="4"/><circle class="accent" cx="32" cy="58" r="4"/><circle class="accent" cx="32" cy="88" r="4"/>
+    <text class="h ink" x="16" y="130">API server</text>
+    <text class="s muted" x="204" y="130" text-anchor="end">FastAPI</text>
+  </g>
+
+  <!-- engine -->
+  <g transform="translate(340 300)">
+    <rect class="card" width="220" height="250" rx="14"/>
+    <circle class="accent" cx="110" cy="62" r="34"/>
+    <circle class="white" cx="110" cy="62" r="20"/>
+    <circle class="accent" cx="110" cy="62" r="9"/>
+    <rect class="accent" x="105" y="20" width="10" height="12" rx="2"/>
+    <rect class="accent" x="105" y="92" width="10" height="12" rx="2"/>
+    <rect class="accent" x="68" y="57" width="12" height="10" rx="2"/>
+    <rect class="accent" x="140" y="57" width="12" height="10" rx="2"/>
+    <text class="h ink" x="110" y="132" text-anchor="middle">Engine</text>
+    <rect class="soft" x="18" y="148" width="88" height="28" rx="14"/><text class="s ink" x="62" y="167" text-anchor="middle">pipeline</text>
+    <rect class="soft" x="114" y="148" width="88" height="28" rx="14"/><text class="s ink" x="158" y="167" text-anchor="middle">agent</text>
+    <rect class="soft" x="18" y="184" width="88" height="28" rx="14"/><text class="s ink" x="62" y="203" text-anchor="middle">library</text>
+    <rect class="soft" x="114" y="184" width="88" height="28" rx="14"/><text class="s ink" x="158" y="203" text-anchor="middle">stats</text>
+    <text class="xs muted" x="110" y="236" text-anchor="middle">docurag/core</text>
+  </g>
+
+  <!-- vector index -->
+  <g transform="translate(650 86)">
+    <rect class="card" width="230" height="104" rx="14"/>
+    <ellipse class="accent" cx="44" cy="30" rx="24" ry="8"/>
+    <path class="accent" d="M20 30 v40 a24 8 0 0 0 48 0 v-40 a24 8 0 0 1 -48 0 z"/>
+    <path class="cut" d="M20 44 a24 8 0 0 0 48 0 M20 57 a24 8 0 0 0 48 0"/>
+    <text class="h ink" x="84" y="46">Vector index</text>
+    <text class="s muted" x="84" y="68">Chroma</text>
+  </g>
+
+  <!-- pdfs -->
+  <g transform="translate(650 206)">
+    <rect class="card" width="230" height="104" rx="14"/>
+    <rect class="soft" x="30" y="18" width="38" height="50" rx="4"/>
+    <rect class="card" x="22" y="26" width="38" height="50" rx="4"/>
+    <path class="accent" d="M48 26 h12 v12 z"/>
+    <rect class="muted" x="28" y="44" width="24" height="3" rx="1.5"/>
+    <rect class="muted" x="28" y="52" width="26" height="3" rx="1.5"/>
+    <rect class="muted" x="28" y="60" width="18" height="3" rx="1.5"/>
+    <text class="h ink" x="84" y="46">Your PDFs</text>
+    <text class="s muted" x="84" y="68">folder + manifest</text>
+  </g>
+
+  <!-- embeddings -->
+  <g transform="translate(650 326)">
+    <rect class="card" width="230" height="104" rx="14"/>
+    <g class="accent">
+      <circle cx="26" cy="34" r="5"/><circle cx="44" cy="26" r="5"/><circle cx="60" cy="40" r="5"/>
+      <circle cx="34" cy="54" r="5"/><circle cx="54" cy="62" r="5"/><circle cx="24" cy="72" r="5"/>
+    </g>
+    <text class="h ink" x="84" y="46">Embeddings</text>
+    <text class="s muted" x="84" y="68">ONNX, on device</text>
+  </g>
+
+  <!-- local model -->
+  <g transform="translate(650 446)">
+    <rect class="card" width="230" height="104" rx="14"/>
+    <rect class="accent" x="20" y="22" width="48" height="48" rx="10"/>
+    <rect class="white" x="30" y="32" width="28" height="28" rx="5"/>
+    <g class="accent"><rect x="28" y="14" width="4" height="8" rx="1"/><rect x="42" y="14" width="4" height="8" rx="1"/><rect x="56" y="14" width="4" height="8" rx="1"/>
+      <rect x="28" y="70" width="4" height="8" rx="1"/><rect x="42" y="70" width="4" height="8" rx="1"/><rect x="56" y="70" width="4" height="8" rx="1"/></g>
+    <text class="h ink" x="84" y="46">Local model</text>
+    <text class="s muted" x="84" y="68">Ollama</text>
+  </g>
+
+  <!-- cloud models (outside) -->
+  <g transform="translate(948 250)">
+    <path class="cloud" d="M54 118 h120 a36 36 0 0 0 4 -72 a50 50 0 0 0 -94 -10 a40 40 0 0 0 -30 82 z"/>
+    <text class="h cloud-ink" x="112" y="152" text-anchor="middle">Cloud models</text>
+    <text class="s cloud-ink" x="112" y="172" text-anchor="middle">optional</text>
+    <text class="xs cloud-ink" x="112" y="192" text-anchor="middle">Anthropic, OpenAI, Google</text>
+  </g>
+
+  <!-- connections -->
+  <path class="line accent-stroke" d="M270 171 H334" marker-end="url(#arr)"/>
+  <path class="line accent-stroke" d="M450 246 V294" marker-end="url(#arr)"/>
+  <path class="line accent-stroke" d="M270 490 H334" marker-end="url(#arr)"/>
+  <path class="line" d="M560 400 C 605 400, 605 138, 644 138" marker-end="url(#arr)"/>
+  <path class="line" d="M560 412 C 610 412, 610 258, 644 258" marker-end="url(#arr)"/>
+  <path class="line" d="M560 424 C 612 424, 612 378, 644 378" marker-end="url(#arr)"/>
+  <path class="line" d="M560 436 C 612 436, 612 498, 644 498" marker-end="url(#arr)"/>
+  <path class="optional" d="M560 528 C 640 596, 890 600, 986 378" marker-end="url(#arr-opt)"/>
+</svg>

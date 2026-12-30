@@ -3,6 +3,7 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type DragEvent,
@@ -21,6 +22,30 @@ import {
 import type { CitationCheck } from "./citation-check";
 import { CopyButton, ICON_BUTTON } from "./copy-button";
 import { uploadPdfs, uploadSummary } from "./documents-api";
+import { TimeAgo } from "./time-ago";
+
+// Message actions (time, copy, edit, retry) fade in on hover or keyboard focus.
+// On touch screens there's no hover, so they simply stay visible.
+const HOVER_REVEAL =
+  "transition-opacity duration-200 motion-reduce:transition-none pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
+const MAX_INPUT_HEIGHT = 240; // px; the composer grows up to this, then scrolls
+
+function RetryButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label="Retry: ask again for a new answer"
+      title="Ask again for a new answer (with the model selected now)"
+      disabled={disabled}
+      onClick={onClick}
+      className={ICON_BUTTON}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+        <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4.5V9h-4.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
 import { Markdown } from "./markdown";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
@@ -54,7 +79,19 @@ function copyTextFor(content: string, citations: Citation[]): string {
 }
 
 // Which model answered (as the provider reported it), tokens, load time, speed.
-function AnswerFooter({ meta, copyText }: { meta: AnswerMeta; copyText: string }) {
+function AnswerFooter({
+  meta,
+  copyText,
+  at,
+  onRetry,
+  retryDisabled,
+}: {
+  meta: AnswerMeta;
+  copyText: string;
+  at?: number;
+  onRetry: () => void;
+  retryDisabled: boolean;
+}) {
   const tokens = tokenCount(meta);
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -77,7 +114,11 @@ function AnswerFooter({ meta, copyText }: { meta: AnswerMeta; copyText: string }
         <span title="Judged small talk or a question about DocuRAG, so no documents were searched">no search</span>
       )}
       <span>{(meta.latencyMs / 1000).toFixed(1)}s</span>
-      <CopyButton text={copyText} label="Copy answer" />
+      <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
+        <TimeAgo at={at} className="mr-1" />
+        <CopyButton text={copyText} label="Copy answer" />
+        <RetryButton onClick={onRetry} disabled={retryDisabled} />
+      </span>
     </div>
   );
 }
@@ -182,12 +223,23 @@ export function ChatThread() {
     send,
     stop,
     editQuestion,
+    retry,
     switchVersion,
   } = useChat();
   const [input, setInput] = useState("");
   const [editing, setEditing] = useState<Editing | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Grow the composer with its text, up to MAX_INPUT_HEIGHT, then scroll inside it.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
+    el.style.overflowY = el.scrollHeight > MAX_INPUT_HEIGHT ? "auto" : "hidden";
+  }, [input]);
   const noteId = useRef(0);
   const [uploading, setUploading] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
@@ -345,7 +397,7 @@ export function ChatThread() {
                 </div>
               </div>
             ) : m.role === "user" ? (
-              <div id={`q-${m.versionId}`} className={`flex max-w-[65%] flex-col items-end gap-1 self-end ${APPEAR}`}>
+              <div id={`q-${m.versionId}`} className={`group flex max-w-[65%] flex-col items-end gap-1 self-end ${APPEAR}`}>
                 <div
                   className={`rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm transition-shadow duration-300 ${glow("question", m.versionId)}`}
                 >
@@ -379,25 +431,31 @@ export function ChatThread() {
                       </button>
                     </div>
                   )}
-                  <CopyButton text={m.content} label="Copy question" />
-                  <button
-                    type="button"
-                    aria-label="Edit question"
-                    title="Edit question"
-                    disabled={busy}
-                    onClick={() => setEditing({ chatId: activeId, turnId: m.turnId, text: m.content })}
-                    className={ICON_BUTTON}
-                  >
-                    <PencilIcon />
-                  </button>
+                  <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
+                    <TimeAgo at={m.at} className="mr-1" />
+                    <CopyButton text={m.content} label="Copy question" />
+                    <button
+                      type="button"
+                      aria-label="Edit question"
+                      title="Edit question"
+                      disabled={busy}
+                      onClick={() => setEditing({ chatId: activeId, turnId: m.turnId, text: m.content })}
+                      className={ICON_BUTTON}
+                    >
+                      <PencilIcon />
+                    </button>
+                  </span>
                 </div>
               </div>
             ) : m.role === "error" ? (
-              <div className={`max-w-[72%] self-start px-1 text-sm text-red-500 ${APPEAR}`}>{m.content}</div>
+              <div className={`flex max-w-[72%] items-center gap-2 self-start px-1 text-sm text-red-500 ${APPEAR}`}>
+                <span>{m.content}</span>
+                <RetryButton onClick={() => void retry(m.turnId)} disabled={busy} />
+              </div>
             ) : (
               <div
                 id={`a-${m.versionId}`}
-                className={`max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${APPEAR}`}
+                className={`group max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${APPEAR}`}
               >
                 {body(m.content)}
                 {m.citations.length > 0 && (
@@ -415,7 +473,13 @@ export function ChatThread() {
                 <UnknownCitations indexes={m.unknownCitations} />
                 <CitationWarnings checks={m.citationCheck ?? []} />
                 <UncitedNote statements={m.uncited ?? []} />
-                <AnswerFooter meta={m.meta} copyText={copyTextFor(m.content, m.citations)} />
+                <AnswerFooter
+                  meta={m.meta}
+                  copyText={copyTextFor(m.content, m.citations)}
+                  at={m.at}
+                  onRetry={() => void retry(m.turnId)}
+                  retryDisabled={busy}
+                />
               </div>
             )}
           </Fragment>
@@ -434,7 +498,7 @@ export function ChatThread() {
           {uploading ? <span className="animate-pulse motion-reduce:animate-none">{uploadNote}</span> : uploadNote}
         </p>
       )}
-      <form onSubmit={handleSubmit} className="glass flex items-center gap-2 rounded-2xl p-2.5">
+      <form onSubmit={handleSubmit} className="glass flex items-end gap-2 rounded-2xl p-2.5">
         <input
           ref={fileRef}
           type="file"
@@ -464,18 +528,29 @@ export function ChatThread() {
           Ask a question
         </label>
         <textarea
+          ref={inputRef}
           id="q"
           rows={1}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Ask anything about your documents..."
-          className="max-h-28 min-h-[2.25rem] flex-1 resize-none bg-transparent px-1 py-2 text-sm outline-none"
+          className="max-h-60 min-h-[2.75rem] flex-1 resize-none self-center bg-transparent px-1 py-3 text-sm leading-5 outline-none"
         />
-        <label className="flex flex-shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <input type="checkbox" checked={agentic} onChange={(e) => setAgentic(e.target.checked)} />
-          Agentic
-        </label>
+        {agentic && (
+          <button
+            type="button"
+            onClick={() => setAgentic(false)}
+            aria-label="Agentic mode is on. Turn it off"
+            title="Agentic mode is on (also in Controls). Click to turn it off."
+            className={`mb-2.5 flex flex-shrink-0 items-center gap-1 rounded-full bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent transition-colors duration-200 hover:bg-accent/25 ${APPEAR}`}
+          >
+            Agentic
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
         {loading ? (
           <button
             type="button"
@@ -495,8 +570,8 @@ export function ChatThread() {
             aria-label="Send"
             className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white transition active:scale-95 disabled:opacity-50 dark:text-[#0B1220]"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-              <path d="M3 11l18-7-7 18-2-7-9-4z" strokeLinecap="round" strokeLinejoin="round" />
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+              <path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
         )}

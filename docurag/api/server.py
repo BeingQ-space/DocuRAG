@@ -31,10 +31,8 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile  # framework
 from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from pydantic import BaseModel, Field  # request/response validation
 
-from . import agent
-from . import library
-from . import pipeline as rag
-from . import stats
+from ..core import agent, library, stats
+from ..core import pipeline as rag
 
 
 ########################################################################
@@ -51,7 +49,7 @@ class HistoryTurn(BaseModel):
 class AskRequest(BaseModel):
     """Body for POST/ask."""
 
-    question: str = Field(..., min_length=1, description="The question to asnwer.")
+    question: str = Field(..., min_length=1, description="The question to answer.")
     top_k: int = Field(5, ge=1, le=10, description="Passages to retrieve.")
     mode: Literal["single_pass", "agentic"] = Field(
         "single_pass", description="Fixed retrieval, or let the model decide when to search."

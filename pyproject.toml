@@ -1,7 +1,7 @@
 [project]
 name = "docu-rag"
 version = "0.1.0"
-description = "Add your description here"
+description = "Private, local RAG over your own PDFs, with verifiable citations."
 readme = "README.md"
 authors = [
     { name = "BeingQ", email = "137730042+BeingQ-space@users.noreply.github.com" }
@@ -27,9 +27,6 @@ dependencies = [
     "python-multipart>=0.0.32",
     "uvicorn>=0.54.0",
 ]
-
-[project.scripts]
-docu-rag = "docu_rag:main"
 
 [build-system]
 requires = ["uv_build>=0.12.22,<0.13.0"]

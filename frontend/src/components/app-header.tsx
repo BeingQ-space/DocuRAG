@@ -11,7 +11,7 @@ const TABS: { label: string; href?: string }[] = [
   { label: "Documents", href: "/documents" },
   { label: "Database", href: "/database" },
   { label: "Insights", href: "/insights" },
-  { label: "Settings" },
+  { label: "Settings", href: "/settings" },
 ];
 
 export function AppHeader() {
@@ -57,9 +57,6 @@ export function AppHeader() {
       <div className="flex items-center gap-3">
         <ThemeToggle />
         <StatusBadge />
-        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-accent text-xs font-bold text-white dark:text-[#0B1220]">
-          BQ
-        </div>
       </div>
     </header>
   );

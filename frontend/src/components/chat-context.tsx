@@ -85,6 +85,8 @@ export type Version = {
   id: string;
   question: string;
   memory: boolean; // whether conversation memory was on when it was sent
+  askedAt?: number; // ms since epoch; missing on chats saved before timestamps
+  answeredAt?: number;
   reply: Reply | null;
   result: AskResult | null;
   next: Turn | null;
@@ -105,8 +107,9 @@ export type Message =
       version: number;
       versions: number;
       memory: boolean;
+      at?: number; // when it was asked
     }
-  | ({ versionId: string } & Reply);
+  | ({ versionId: string; turnId: string; at?: number } & Reply); // at: when the reply arrived
 
 export type ProviderInfo = {
   provider: string;
@@ -130,6 +133,8 @@ type ChatState = {
   newChat: () => void;
   selectChat: (id: string) => void;
   deleteChat: (id: string) => void;
+  importChats: (raw: unknown) => number; // merges a backup; returns chats added, throws if it isn't one
+  clearChats: () => void;
   saveStatus: SaveStatus; // whether chats could be saved in the browser
   view: View;
   setView: (value: View) => void;
@@ -156,6 +161,7 @@ type ChatState = {
   send: (question: string) => Promise<void>;
   stop: () => void; // cancel the answer being waited for
   editQuestion: (turnId: string, text: string) => Promise<void>;
+  retry: (turnId: string) => Promise<void>; // ask the shown question again as a new version
   switchVersion: (turnId: string, delta: number) => void;
 };
 
@@ -199,8 +205,9 @@ export function pathMessages(root: Turn | null): Message[] {
       version: turn.active + 1,
       versions: turn.versions.length,
       memory: version.memory,
+      at: version.askedAt,
     });
-    if (version.reply) out.push({ ...version.reply, versionId: version.id });
+    if (version.reply) out.push({ ...version.reply, versionId: version.id, turnId: turn.id, at: version.answeredAt });
   }
   return out;
 }
@@ -560,6 +567,27 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     chatStore.set((s) => ({ ...s, conversations: [{ id, title: "New chat", root: null }, ...s.conversations], activeId: id }));
   }
 
+  function importChats(raw: unknown): number {
+    const backup = reviveChats(raw);
+    if (!backup) throw new Error("This file isn't a DocuRAG chat backup.");
+    let added = 0;
+    chatStore.set((s) => {
+      const have = new Set(s.conversations.map((c) => c.id));
+      const fresh = backup.conversations.filter((c) => !have.has(c.id));
+      added = fresh.length;
+      const kept = s.conversations.filter((c) => c.root !== null); // drop empty "New chat" placeholders
+      const conversations = [...fresh, ...kept];
+      if (conversations.length === 0) return s;
+      return { ...s, conversations, activeId: conversations.some((c) => c.id === s.activeId) ? s.activeId : conversations[0].id };
+    });
+    return added;
+  }
+
+  function clearChats() {
+    const fresh = { id: makeId("chat"), title: "New chat", root: null };
+    chatStore.set((s) => ({ ...s, conversations: [fresh], activeId: fresh.id }));
+  }
+
   function deleteChat(id: string) {
     chatStore.set((s) => {
       const rest = s.conversations.filter((c) => c.id !== id);
@@ -579,7 +607,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     abort.current = controller;
     const started = performance.now();
     const setReply = (reply: Reply, result: AskResult | null = null) =>
-      updateRoot(chatId, (r) => updateVersion(r, versionId, (v) => ({ ...v, reply, result })));
+      updateRoot(chatId, (r) => updateVersion(r, versionId, (v) => ({ ...v, reply, result, answeredAt: Date.now() })));
 
     try {
       const res = await fetch(`${API_URL}/ask`, {
@@ -664,7 +692,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const history = memory ? historyBefore(active.root, null) : [];
     const turn: Turn = {
       id: makeId("t"),
-      versions: [{ id: versionId, question, memory, reply: null, result: null, next: null }],
+      versions: [{ id: versionId, question, memory, askedAt: Date.now(), reply: null, result: null, next: null }],
       active: 0,
     };
     setConversations((cs) =>
@@ -688,11 +716,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     updateRoot(chatId, (r) =>
       updateTurn(r, turnId, (t) => ({
         ...t,
-        versions: [...t.versions, { id: versionId, question, memory, reply: null, result: null, next: null }],
+        versions: [...t.versions, { id: versionId, question, memory, askedAt: Date.now(), reply: null, result: null, next: null }],
         active: t.versions.length,
       }))
     );
     await ask(chatId, versionId, question, history);
+  }
+
+  // Asks the shown version of a question again, as a new version with the same
+  // earlier turns, using the model selected now; the arrows flip between answers.
+  async function retry(turnId: string) {
+    const entry = activePath(active.root).find((p) => p.turn.id === turnId);
+    if (entry) await editQuestion(turnId, entry.version.question);
   }
 
   // Opens a search hit: switches to its chat and branch, then flags it so the
@@ -728,6 +763,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         newChat,
         selectChat: setActiveId,
         deleteChat,
+        importChats,
+        clearChats,
         saveStatus,
         view: settings.view,
         setView: (v) => setSetting("view", v),
@@ -754,6 +791,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         send,
         stop,
         editQuestion,
+        retry,
         switchVersion,
       }}
     >
