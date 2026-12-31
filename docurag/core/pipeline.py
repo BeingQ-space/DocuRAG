@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 26 functions, and one main.
+P.S. File contains 5 sections, 31 functions, and one main.
 """
 
 
@@ -54,8 +54,15 @@ CHROMA_PATH = Path("./chroma_db")
 COLLECTION_NAME = "multi_domain_pdfs"
 MANIFEST_PATH = PDF_PATH / "manifest.json"
 
-CHUNK_SIZE = 500
-CHUNK_OVERLAP = 50
+# Chunking: set in .env; when these change, the index rebuilds itself on the next ingest
+CHUNK_SIZE = int(os.environ.get("CHUNK_SIZE", 500))         # characters per chunk
+CHUNK_OVERLAP = int(os.environ.get("CHUNK_OVERLAP", 50))    # characters shared by neighboring chunks
+CHUNK_STRATEGY = os.environ.get("CHUNK_STRATEGY", "sentences") # "sentences": rejoin lines, split at sentence ends
+                                                               # (default: best in the evaluation sweep);
+                                                               # "lines": split at the PDF's line breaks (the original)
+CHUNK_HEADERS = os.environ.get("CHUNK_HEADERS", "0") == "1" # start each chunk with its document and page
+LEGACY_CHUNKING = {"strategy": "lines", "size": 500, "overlap": 50, "headers": False} # indexes built before settings were saved
+CHUNKING_FILE = "docurag_chunking.json"                    # saved next to the index
 
 HISTORY_TURNS = 6 # earlier question/answer pairs sent to the model, at most
 HISTORY_CHARS = 1500 # longer earlier answers are trimmed to this
@@ -247,11 +254,16 @@ def load_and_chunk(pdf_paths: List[Path]):
         the PDFs that produced at least one chunk.
     """
 
+    if CHUNK_STRATEGY == "sentences":               # sentence ends first, keeping the period with its sentence
+        separators, keep = ["\n\n", ". ", "? ", "! ", "; ", ", ", " ", ""], "end"
+    else:                                           # "lines": the original behavior
+        separators, keep = ["\n\n", "\n", " ", ""], True
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHUNK_SIZE,                      # character limit per chunk (~70-100 words)
         chunk_overlap=CHUNK_OVERLAP,                # preserves context across splits
         length_function=len,                        # use standard character length
-        separators=["\n\n", "\n", " ", ""]          # split markers
+        separators=separators,                      # split markers
+        keep_separator=keep,
     ) # create text splitter object
 
     pdf_files = sorted(pdf_paths)       # sorted list of PDFs
@@ -268,6 +280,9 @@ def load_and_chunk(pdf_paths: List[Path]):
             continue
 
         print(f"\n Loaded {len(docs)} total pages from {pf.name}.")
+        if CHUNK_STRATEGY == "sentences":
+            for d in docs:
+                d.page_content = join_soft_breaks(d.page_content)
         
         chunks = text_splitter.split_documents(docs)
 
@@ -279,6 +294,9 @@ def load_and_chunk(pdf_paths: List[Path]):
                 c.metadata["source"] = pf.name
 
             c.metadata.setdefault("page", c.metadata.get("page", "unknown"))
+            if CHUNK_HEADERS:                       # e.g. "IRS Publication 559, page 36: ..."
+                title = Path(c.metadata["source"]).stem.replace("_", " ")
+                c.page_content = f"{title}, page {display_page(c.metadata)}: {c.page_content}"
         
         if chunks:
             all_chunks.extend(chunks)
@@ -348,6 +366,12 @@ def add_new_pdfs_if_needed():
 
     ensure_paths()
 
+    # chunking settings changed since the index was built? rebuild it from the PDFs
+    saved = load_chunking() or (LEGACY_CHUNKING if chroma_collection_is_nonempty() else None)
+    if saved is not None and saved != chunking_settings():
+        print(f"Chunking changed ({saved} -> {chunking_settings()}); rebuilding the index from your PDFs.")
+        reset_index()
+
     embeddings = build_embeddings()
     vector_db = get_vectordb(embeddings)
     manifest = load_manifest()
@@ -375,6 +399,7 @@ def add_new_pdfs_if_needed():
 
     if not to_add and chroma_collection_is_nonempty():
         print("No new/changed PDFs detected and Chroma is non-empty. Skipping PDF addition.")
+        save_chunking()                                             # the index matches the current settings
         return 0
 
     if not to_add and not chroma_collection_is_nonempty():          # empty chroma, but manifest says nothing
@@ -402,6 +427,7 @@ def add_new_pdfs_if_needed():
         manifest[pf_name] = {"sha256": digests[pf_name]}
     
     save_manifest(manifest)
+    save_chunking()
 
     return len(chunks) if chunks else 0
 
@@ -969,8 +995,80 @@ def chat_reply(llm, history, question):
     ])
 
 
-# ___ SECTION 5: CLI HELPERS & MAIN ___
 # FUNCTION 26
+def join_soft_breaks(text):
+    """
+    Rejoins the line breaks a PDF puts at the end of every printed line, so the
+    sentence-aware splitter sees whole sentences. Blank lines (paragraphs) stay,
+    and a word hyphenated across lines keeps its hyphen.
+
+    Args:
+        text: One page's extracted text.
+
+    Returns:
+        The text with single line breaks turned into spaces.
+    """
+
+    text = re.sub(r"-[ \t]*\n(?=\w)", "-", text or "")
+    text = re.sub(r"[ \t]*\n(?!\n)[ \t]*", " ", text)
+
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
+# FUNCTION 27
+def chunking_settings():
+    """
+    The chunking settings in effect, as one comparable dict.
+
+    Returns:
+        A dict with strategy, size, overlap, and headers.
+    """
+
+    return {"strategy": CHUNK_STRATEGY, "size": CHUNK_SIZE, "overlap": CHUNK_OVERLAP, "headers": CHUNK_HEADERS}
+
+
+# FUNCTION 28
+def load_chunking():
+    """
+    The chunking settings the index was built with, saved next to the index.
+
+    Returns:
+        The saved dict, or None if nothing was saved (or it's unreadable).
+    """
+
+    try:
+        return json.loads((CHROMA_PATH / CHUNKING_FILE).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+# FUNCTION 29
+def save_chunking():
+    """Records the current chunking settings next to the index."""
+
+    CHROMA_PATH.mkdir(parents=True, exist_ok=True)
+    (CHROMA_PATH / CHUNKING_FILE).write_text(json.dumps(chunking_settings()), encoding="utf-8")
+
+
+# FUNCTION 30
+def reset_index():
+    """
+    Empties the index so the next ingest re-adds every PDF: deletes the Chroma
+    collection, clears the manifest, and forgets the saved chunking settings.
+    The PDFs themselves are untouched.
+    """
+
+    if CHROMA_PATH.exists():
+        try:
+            chromadb.PersistentClient(path=str(CHROMA_PATH)).delete_collection(COLLECTION_NAME)
+        except Exception:
+            pass # no collection yet
+    save_manifest({})
+    (CHROMA_PATH / CHUNKING_FILE).unlink(missing_ok=True)
+
+
+# ___ SECTION 5: CLI HELPERS & MAIN ___
+# FUNCTION 31
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).

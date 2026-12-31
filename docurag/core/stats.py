@@ -165,6 +165,8 @@ def index_stats():
         "embedding_model": rag.EMBEDDING_MODEL,
         "chunk_size": rag.CHUNK_SIZE,
         "chunk_overlap": rag.CHUNK_OVERLAP,
+        "chunk_strategy": rag.CHUNK_STRATEGY,
+        "chunk_headers": rag.CHUNK_HEADERS,
     }
 
     try:

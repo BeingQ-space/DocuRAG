@@ -12,6 +12,20 @@ const ACTIONS: { label: string; format: TranscriptFormat; kind: "copy" | "downlo
 ];
 
 // Copies or downloads the whole visible conversation, from either view.
+// Download name from the chat's title, e.g. "docurag-chat-hipaa-breach-deadlines.md".
+// Deliberately no date or time in the name.
+export function transcriptFileName(title: string, extension: string): string {
+  const slug = title
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "") // drop accent marks: "café" -> "cafe"
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 50)
+    .replace(/-+$/, "");
+  return `docurag-chat${slug ? `-${slug}` : ""}.${extension}`;
+}
+
 export function ChatExport() {
   const { messages, activeTitle } = useChat();
   const [open, setOpen] = useState(false);
@@ -38,7 +52,7 @@ export function ChatExport() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `docurag-chat-${new Date().toISOString().slice(0, 10)}.${format === "markdown" ? "md" : "txt"}`;
+    link.download = transcriptFileName(activeTitle, format === "markdown" ? "md" : "txt");
     link.click();
     URL.revokeObjectURL(url);
     flash("Downloaded");

@@ -49,6 +49,8 @@ type IndexStats = {
   embedding_backend: string;
   embedding_model: string;
   chunk_size: number;
+  chunk_strategy?: string;
+  chunk_headers?: boolean;
   chunk_overlap: number;
 };
 
@@ -342,7 +344,10 @@ function IndexCard({ i }: { i?: IndexStats | Failed }) {
             rows={[
               ["PDF folder size", formatBytes(i.pdf_bytes)],
               ["Embeddings", `${i.embedding_model} (${i.embedding_backend})`],
-              ["Chunking", `${i.chunk_size} characters, ${i.chunk_overlap} overlap`],
+              [
+                "Chunking",
+                `${i.chunk_strategy === "sentences" ? "by sentence, " : ""}${i.chunk_size} characters, ${i.chunk_overlap} overlap${i.chunk_headers ? ", with headers" : ""}`,
+              ],
               ["Collection", i.collection],
             ]}
           />

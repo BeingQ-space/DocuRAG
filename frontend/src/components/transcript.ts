@@ -34,17 +34,12 @@ export function stripMarkdown(text: string): string {
 
 // The whole visible conversation (the versions currently shown), with model
 // switches, per-answer details, sources, and errors.
-export function buildTranscript(
-  title: string,
-  messages: Message[],
-  format: TranscriptFormat,
-  when: Date = new Date()
-): string {
+export function buildTranscript(title: string, messages: Message[], format: TranscriptFormat): string {
   const md = format === "markdown";
   const text = (s: string) => (md ? s : stripMarkdown(s));
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
-  const lines: string[] = [md ? `# ${title}` : title, `Exported from DocuRAG, ${when.toLocaleString()}`];
+  const lines: string[] = [md ? `# ${title}` : title, "Exported from DocuRAG"]; // no date or time, by design
   let seenQuestion = false;
 
   messages.forEach((m, i) => {
