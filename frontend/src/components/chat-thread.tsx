@@ -10,9 +10,11 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { scrollWithin } from "./scroll";
 import {
   PROVIDER_LABEL,
   memorySwitches,
+  modeSwitches,
   modelLabel,
   modelSwitches,
   useChat,
@@ -21,7 +23,7 @@ import {
 } from "./chat-context";
 import type { CitationCheck } from "./citation-check";
 import { CopyButton, ICON_BUTTON } from "./copy-button";
-import { uploadPdfs, uploadSummary } from "./documents-api";
+import { DOCUMENT_ACCEPT, uploadPdfs, uploadSummary } from "./documents-api";
 import { TimeAgo } from "./time-ago";
 
 // Message actions (time, copy, edit, retry) fade in on hover or keyboard focus.
@@ -46,7 +48,8 @@ function RetryButton({ onClick, disabled }: { onClick: () => void; disabled: boo
     </button>
   );
 }
-import { Markdown } from "./markdown";
+import { Markdown, withCitations } from "./markdown";
+import { Collapsible } from "./ui-controls";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
 
@@ -85,14 +88,18 @@ function AnswerFooter({
   at,
   onRetry,
   retryDisabled,
+  details,
+  times,
 }: {
   meta: AnswerMeta;
   copyText: string;
   at?: number;
   onRetry: () => void;
   retryDisabled: boolean;
+  details: boolean; // Settings > Appearance > Answer details: tokens and timing
+  times: boolean; // Settings > Privacy > Message times
 }) {
-  const tokens = tokenCount(meta);
+  const tokens = details ? tokenCount(meta) : null;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
       <span
@@ -109,13 +116,13 @@ function AnswerFooter({
           {tokens.toLocaleString()} tokens
         </span>
       )}
-      {meta.loadSeconds !== null && meta.loadSeconds >= 0.5 && <span>loaded in {meta.loadSeconds}s</span>}
+      {details && meta.loadSeconds !== null && meta.loadSeconds >= 0.5 && <span>loaded in {meta.loadSeconds}s</span>}
       {meta.route === "chat" && (
         <span title="Judged small talk or a question about DocuRAG, so no documents were searched">no search</span>
       )}
-      <span>{(meta.latencyMs / 1000).toFixed(1)}s</span>
+      {details && <span>{(meta.latencyMs / 1000).toFixed(1)}s</span>}
       <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
-        <TimeAgo at={at} className="mr-1" />
+        {times && <TimeAgo at={at} className="mr-1" />}
         <CopyButton text={copyText} label="Copy answer" />
         <RetryButton onClick={onRetry} disabled={retryDisabled} />
       </span>
@@ -144,6 +151,33 @@ function MemoryMarker({ on }: { on: boolean }) {
       </span>
       <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
     </div>
+  );
+}
+
+function ModeMarker({ freeform }: { freeform: boolean }) {
+  return (
+    <div className={`flex items-center gap-3 text-xs text-muted-foreground ${APPEAR}`}>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+      <span>
+        {freeform
+          ? "Switched to Freeform: answers come from the model's own knowledge, not your files"
+          : "Switched to Sourced: answers come only from your files, with citations"}
+      </span>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+    </div>
+  );
+}
+
+// Under every Freeform answer, so it's never mistaken for a cited one.
+function FreeformLabel() {
+  return (
+    <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-muted-foreground/10 px-2.5 py-1 text-xs font-semibold text-muted-foreground">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+      </svg>
+      Freeform: the model&apos;s own knowledge, not your files
+    </p>
   );
 }
 
@@ -218,6 +252,9 @@ export function ChatThread() {
     busy,
     agentic,
     setAgentic,
+    freeform,
+    prefs,
+    inspectCitation,
     renderMarkdown,
     focus,
     send,
@@ -247,18 +284,19 @@ export function ChatThread() {
   const dragDepth = useRef(0); // enter/leave fire for every child; count to know when the drag really left
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
+  const modeChanges = modeSwitches(messages);
   const editTurn = editing?.chatId === activeId ? editing.turnId : null;
 
   // Keep the newest message in view.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
+    scrollWithin(endRef.current, "end");
   }, [messages.length, loading, activeId]);
 
   // Scroll to a search hit (runs after the effect above, so it wins).
   useEffect(() => {
     if (!focus) return;
     const el = document.getElementById(`${focus.role === "question" ? "q" : "a"}-${focus.versionId}`);
-    el?.scrollIntoView({ block: "center" });
+    scrollWithin(el, "center");
   }, [focus]);
 
   const glow = (role: "question" | "answer", versionId: string) =>
@@ -334,6 +372,17 @@ export function ChatThread() {
 
   const body = (content: string) =>
     renderMarkdown ? <Markdown>{content}</Markdown> : <p className="whitespace-pre-wrap">{content}</p>;
+  // Answers: [n] markers that match a retrieved passage open it in the Citations tab.
+  const answerBody = (content: string, versionId: string, citable: Set<number>) => {
+    const onCite = (n: number) => inspectCitation(versionId, n);
+    return renderMarkdown ? (
+      <Markdown onCite={onCite} citable={citable}>
+        {content}
+      </Markdown>
+    ) : (
+      <p className="whitespace-pre-wrap">{withCitations(content, citable, onCite)}</p>
+    );
+  };
 
   return (
     <div
@@ -346,8 +395,14 @@ export function ChatThread() {
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
         {messages.length === 0 && !loading && (
           <div className={`flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground ${APPEAR}`}>
-            <p className="text-base font-semibold text-foreground">Ask anything about your documents</p>
-            <p>Every answer cites the exact passages it came from.</p>
+            <p className="text-base font-semibold text-foreground">
+              {freeform ? "Ask anything (Freeform)" : "Ask anything about your documents"}
+            </p>
+            <p>
+              {freeform
+                ? "Answers come from the model's own knowledge, not your files, so they have no citations."
+                : "Every answer cites the exact passages it came from."}
+            </p>
           </div>
         )}
 
@@ -355,6 +410,7 @@ export function ChatThread() {
           <Fragment key={`${m.role === "user" ? "q" : "a"}-${m.versionId}`}>
             {switches.has(i) && <SwitchMarker meta={switches.get(i)!} />}
             {memoryChanges.has(i) && <MemoryMarker on={memoryChanges.get(i)!} />}
+            {modeChanges.has(i) && <ModeMarker freeform={modeChanges.get(i)!} />}
 
             {m.role === "user" && editTurn === m.turnId && editing ? (
               <div className={`flex w-full max-w-[65%] flex-col gap-2 self-end ${APPEAR}`}>
@@ -373,7 +429,7 @@ export function ChatThread() {
                     }
                     if (e.key === "Escape") setEditing(null);
                   }}
-                  className="glass resize-none rounded-2xl px-4 py-3 text-sm outline-none"
+                  className="glass resize-none rounded-2xl px-4 py-3 text-sm"
                 />
                 <div className="flex items-center justify-end gap-2">
                   <span className="mr-auto text-xs text-muted-foreground">
@@ -390,7 +446,7 @@ export function ChatThread() {
                     type="button"
                     onClick={saveEdit}
                     disabled={busy || !editing.text.trim()}
-                    className="rounded-lg bg-accent px-3 py-1.5 text-sm font-bold text-white transition active:scale-95 disabled:opacity-50 dark:text-[#0B1220]"
+                    className="rounded-lg bg-accent px-3 py-1.5 text-sm font-bold text-on-accent transition active:scale-95 disabled:opacity-50"
                   >
                     Send
                   </button>
@@ -401,7 +457,7 @@ export function ChatThread() {
                 <div
                   className={`rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm transition-shadow duration-300 ${glow("question", m.versionId)}`}
                 >
-                  {body(m.content)}
+                  <Collapsible max={168}>{body(m.content)}</Collapsible>
                 </div>
                 <div className="flex items-center gap-1">
                   {m.versions > 1 && (
@@ -432,7 +488,7 @@ export function ChatThread() {
                     </div>
                   )}
                   <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
-                    <TimeAgo at={m.at} className="mr-1" />
+                    {prefs.showMessageTimes && <TimeAgo at={m.at} className="mr-1" />}
                     <CopyButton text={m.content} label="Copy question" />
                     <button
                       type="button"
@@ -457,28 +513,34 @@ export function ChatThread() {
                 id={`a-${m.versionId}`}
                 className={`group max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${APPEAR}`}
               >
-                {body(m.content)}
+                <Collapsible max={420}>{answerBody(m.content, m.versionId, new Set(m.citations.map((c) => c.index)))}</Collapsible>
                 {m.citations.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2">
                     {m.citations.map((c) => (
-                      <span
+                      <button
                         key={c.index}
-                        className="rounded-full bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent"
+                        type="button"
+                        onClick={() => inspectCitation(m.versionId, c.index)}
+                        title="Show this passage"
+                        className="rounded-full bg-accent/15 px-2.5 py-1 text-left text-xs font-semibold text-accent transition-colors hover:bg-accent/25"
                       >
                         [{c.index}] {c.label}
-                      </span>
+                      </button>
                     ))}
                   </div>
                 )}
+                {m.meta.freeform && <FreeformLabel />}
                 <UnknownCitations indexes={m.unknownCitations} />
-                <CitationWarnings checks={m.citationCheck ?? []} />
-                <UncitedNote statements={m.uncited ?? []} />
+                {prefs.showCitationNotes && <CitationWarnings checks={m.citationCheck ?? []} />}
+                {prefs.showUncitedNotes && <UncitedNote statements={m.uncited ?? []} />}
                 <AnswerFooter
                   meta={m.meta}
                   copyText={copyTextFor(m.content, m.citations)}
                   at={m.at}
                   onRetry={() => void retry(m.turnId)}
                   retryDisabled={busy}
+                  details={prefs.showDetails}
+                  times={prefs.showMessageTimes}
                 />
               </div>
             )}
@@ -498,11 +560,11 @@ export function ChatThread() {
           {uploading ? <span className="animate-pulse motion-reduce:animate-none">{uploadNote}</span> : uploadNote}
         </p>
       )}
-      <form onSubmit={handleSubmit} className="glass flex items-end gap-2 rounded-2xl p-2.5">
+      <form onSubmit={handleSubmit} className="glass flex items-end gap-2 rounded-2xl p-2.5 has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-offset-2 has-[textarea:focus-visible]:outline-accent">
         <input
           ref={fileRef}
           type="file"
-          accept="application/pdf,.pdf"
+          accept={DOCUMENT_ACCEPT}
           multiple
           aria-label="Choose PDFs to add"
           className="hidden"
@@ -534,10 +596,10 @@ export function ChatThread() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask anything about your documents..."
+          placeholder={freeform ? "Ask anything (Freeform: answers use the model's own knowledge)..." : "Ask anything about your documents..."}
           className="max-h-60 min-h-[2.75rem] flex-1 resize-none self-center bg-transparent px-1 py-3 text-sm leading-5 outline-none"
         />
-        {agentic && (
+        {agentic && !freeform && (
           <button
             type="button"
             onClick={() => setAgentic(false)}
@@ -557,7 +619,7 @@ export function ChatThread() {
             onClick={stop}
             aria-label="Stop answering"
             title="Stop (Esc)"
-            className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white transition active:scale-95 dark:text-[#0B1220]"
+            className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-on-accent transition active:scale-95"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <rect x="5" y="5" width="14" height="14" rx="2.5" />
@@ -566,9 +628,10 @@ export function ChatThread() {
         ) : (
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || !input.trim()}
             aria-label="Send"
-            className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-white transition active:scale-95 disabled:opacity-50 dark:text-[#0B1220]"
+            title={input.trim() ? "Send (Enter)" : "Type a message to send"}
+            className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-on-accent transition active:scale-95 disabled:bg-muted-foreground/15 disabled:text-muted-foreground disabled:active:scale-100"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
               <path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -583,7 +646,7 @@ export function ChatThread() {
           className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent/10 backdrop-blur-sm ${APPEAR}`}
         >
           <p className="rounded-xl bg-background/80 px-4 py-2 text-sm font-semibold text-accent">
-            Drop PDFs to add them to your library
+            Drop PDFs or images to add them to your library
           </p>
         </div>
       )}

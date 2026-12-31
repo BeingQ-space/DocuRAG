@@ -41,9 +41,14 @@ export function timeAgo(at: number, current: number): string {
   return formatter.format(Math.round(seconds / 86400), "day");
 }
 
+// The shared clock's current time (0 until the first browser render, then ticking every 10 s).
+export function useNow(): number {
+  return useSyncExternalStore(subscribe, () => now, () => 0);
+}
+
 // Relative time with the exact date and time on hover; nothing for old messages without a time.
 export function TimeAgo({ at, className = "" }: { at?: number; className?: string }) {
-  const current = useSyncExternalStore(subscribe, () => now, () => 0);
+  const current = useNow();
   if (!at || !current) return null;
   const date = new Date(at);
   return (

@@ -2,30 +2,36 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* The palette of the README diagrams: sage on soft green-white (light) and on
+   deep green-ink (dark), with slate for secondary data. */
 :root {
-  --bg: #F1F5F9;
-  --fg: #0F172A;
-  --muted: #64748B;
-  --accent: #059669;
+  --bg: #F4F7F5;
+  --fg: #1D2A23;
+  --muted: #5C6D64;
+  --accent: #4C8760;
+  --on-accent: #FFFFFF;
+  --slate: #4A5A70;
   --panel: 255 255 255;
-  --panel-alpha: 0.6;
-  --border: 15 23 42;
-  --border-alpha: 0.08;
-  --glow-a: #059669;
-  --glow-b: #6366F1;
+  --panel-alpha: 0.62;
+  --border: 29 42 35;
+  --border-alpha: 0.1;
+  --glow-a: #7CBB90;
+  --glow-b: #98A8BE;
 }
 
 .dark {
-  --bg: #0B1220;
-  --fg: #E2E8F0;
-  --muted: #94A3B8;
-  --accent: #34D399;
-  --panel: 15 23 42;
-  --panel-alpha: 0.55;
-  --border: 148 163 184;
-  --border-alpha: 0.15;
-  --glow-a: #34D399;
-  --glow-b: #6366F1;
+  --bg: #131B17;
+  --fg: #E3ECE6;
+  --muted: #9AAEA3;
+  --accent: #7CBB90;
+  --on-accent: #102016;
+  --slate: #A9B8CE;
+  --panel: 27 38 32;
+  --panel-alpha: 0.58;
+  --border: 154 174 163;
+  --border-alpha: 0.16;
+  --glow-a: #4C8760;
+  --glow-b: #566780;
 }
 
 @theme inline {
@@ -33,6 +39,8 @@
   --color-foreground: var(--fg);
   --color-muted-foreground: var(--muted);
   --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-slate: var(--slate);
 }
 
 /* Gentle entrance for new chat items (turned off under reduced motion in the markup). */
@@ -56,11 +64,20 @@ body {
   color: var(--fg);
 }
 
+/* Inside a glass surface: a flat, quieter fill, so controls and cards don't
+   stack glass on glass (the "everything is the same card" look). */
+.well {
+  background-color: rgb(var(--border) / 0.05);
+  border: 1px solid rgb(var(--border) / 0.1);
+}
+
 .glass {
   background-color: rgb(var(--panel) / var(--panel-alpha));
   border: 1px solid rgb(var(--border) / var(--border-alpha));
-  backdrop-filter: blur(20px);
+  /* Prefixed first, standard last: the production CSS minifier keeps only the
+     last of the two, and Chrome and Firefox need the standard property. */
   -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
 }
 
 /* Menus and popovers: more opaque and more blurred than .glass, with a soft
@@ -68,14 +85,20 @@ body {
 .glass-menu {
   background-color: rgb(var(--panel) / 0.88);
   border: 1px solid rgb(var(--border) / calc(var(--border-alpha) * 1.6));
-  backdrop-filter: blur(28px) saturate(1.6);
   -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  backdrop-filter: blur(28px) saturate(1.6);
   box-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.45);
 }
 
 /* Tailwind v4 dropped the hand cursor on buttons; bring it back for every
    clickable control, and show "not allowed" on disabled ones. */
 @layer base {
+  /* A visible keyboard focus outline in the accent color, on every control. */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   button:not(:disabled),
   [role="button"]:not([aria-disabled="true"]),
   a[href],
@@ -92,4 +115,48 @@ body {
   input:disabled {
     cursor: not-allowed;
   }
+}
+
+/* Settings > Appearance: text size scales everything (Tailwind sizes are in rem). */
+html[data-text-size="small"] {
+  font-size: 93.75%;
+}
+html[data-text-size="large"] {
+  font-size: 112.5%;
+}
+
+/* Settings > Appearance > Motion: Reduce turns animations off even when the system allows them. */
+html[data-motion="reduce"] *,
+html[data-motion="reduce"] *::before,
+html[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Hover feedback for every clickable control, selected ones included, by kind.
+   Outside the layers so it applies over the plain color utilities. */
+:is(button, a, [role="button"]).glass:not(:disabled):hover {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+:is(button, a).bg-accent:not(:disabled):hover {
+  filter: brightness(1.08);
+}
+.dark :is(button, a).bg-accent:not(:disabled):hover {
+  filter: brightness(1.12);
+}
+:is(button, a):is(.bg-accent\/10, .bg-accent\/15):not(:disabled):hover {
+  background-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+select:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+[role="switch"]:not(:disabled):hover {
+  filter: brightness(1.1);
+}
+button.text-accent:not([class*="bg-"]):not(:disabled):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

@@ -17,10 +17,11 @@
 Document library and index explorer: what's in the PDF folder and the Chroma
 collection, uploading and removing PDFs, browsing chunks, and testing retrieval.
 
-P.S. File contains 3 sections and 9 functions.
+P.S. File contains 3 sections and 11 functions.
 """
 
 
+import datetime
 from collections import Counter
 from pathlib import Path
 
@@ -52,58 +53,69 @@ def _collection():
 
 
 # FUNCTION 2
-def safe_pdf_name(filename):
+def safe_document_name(filename):
     """
-    Turns an uploaded file's name into a safe name inside the PDF folder.
+    Turns an uploaded file's name into a safe name inside the documents folder.
 
     Args:
         filename: The name the browser sent (may include a path).
 
     Returns:
-        The bare file name if it's a usable .pdf name, else None.
+        The bare file name if it's a usable PDF or image name, else None.
     """
 
     name = Path(filename or "").name.strip()
-    if not name or name.startswith(".") or not name.lower().endswith(".pdf"):
+    if not name or name.startswith(".") or not name.lower().endswith(rag.DOC_EXTENSIONS):
         return None
 
     return name
 
 
 # FUNCTION 3
-def chunk_counts():
+def chunk_counts(with_ocr=False):
     """
-    Counts chunks per source PDF in the index.
+    Counts chunks per source document in the index.
+
+    Args:
+        with_ocr: Also return which documents have chunks read with OCR.
 
     Returns:
-        A dict of file name -> chunk count (empty if there's no index).
+        A dict of file name -> chunk count (empty if there's no index), or with
+        with_ocr a tuple (counts, set of file names with OCR'd chunks).
     """
 
     col = _collection()
-    if col is None:
-        return {}
-    metas = col.get(include=["metadatas"]).get("metadatas") or []
+    metas = (col.get(include=["metadatas"]).get("metadatas") or []) if col is not None else []
+    counts = dict(Counter(str((m or {}).get("source", "unknown")) for m in metas))
+    if not with_ocr:
+        return counts
 
-    return dict(Counter(str((m or {}).get("source", "unknown")) for m in metas))
+    return counts, {str((m or {}).get("source")) for m in metas if (m or {}).get("ocr")}
 
 
 ########################################################################
 # ___ SECTION 2: DOCUMENTS ___
 # FUNCTION 4
-def list_documents():
+def list_documents(with_dates=False):
     """
-    Every PDF known to the folder, the manifest, or the index, with its status:
-    "indexed", "changed" (edited since indexing), "not_indexed", or "missing"
-    (the file is gone but its chunks are still searchable).
+    Every document known to the folder, the manifest, or the index, with its
+    status: "indexed", "changed" (edited since indexing), "not_indexed",
+    "locked" (a PDF that needs its password), or "missing" (the file is gone
+    but its chunks are still searchable). No file dates are returned.
+
+    Args:
+        with_dates: Also return added_at, indexed_at (from the manifest) and
+            modified_at (the file's), as UTC ISO strings. Off by default.
 
     Returns:
-        A list of dicts (name, status, chunks, size, modified), sorted by name.
+        A list of dicts (name, status, chunks, size, kind, ocr,
+        password_protected, and the dates when asked), sorted by name.
     """
 
     rag.ensure_paths()
     manifest = rag.load_manifest()
-    counts = chunk_counts()
-    files = {p.name: p for p in rag.PDF_PATH.glob("*.pdf")}
+    counts, ocr_sources = chunk_counts(with_ocr=True)
+    files = {p.name: p for p in rag.document_files()}
 
     out = []
     for name in sorted(set(files) | set(manifest) | set(counts), key=str.lower):
@@ -113,30 +125,49 @@ def list_documents():
         if path is None:
             status = "missing"
         elif not entry or chunks == 0:
-            status = "not_indexed"
+            status = "locked" if not rag.is_image(path) and _locked(path) else "not_indexed"
         elif entry.get("sha256") != rag.sha256_file(path):
             status = "changed"
         else:
             status = "indexed"
-        stat = path.stat() if path else None
         out.append({
             "name": name,
             "status": status,
             "chunks": chunks,
-            "size": stat.st_size if stat else None,
-            "modified": stat.st_mtime if stat else None,
+            "size": path.stat().st_size if path else None,
+            "kind": "image" if rag.is_image(name) else "pdf",
+            "ocr": name in ocr_sources,
+            "password_protected": bool((entry or {}).get("password_protected")) or status == "locked",
         })
+        if with_dates:
+            mtime = path.stat().st_mtime if path else None
+            out[-1].update(
+                added_at=(entry or {}).get("added_at"),
+                indexed_at=(entry or {}).get("indexed_at") if chunks else None,
+                modified_at=datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).isoformat(timespec="seconds") if mtime else None,
+            )
 
     return out
 
 
 # FUNCTION 5
-def save_pdf(name, data):
+def _locked(path):
+    """Whether a PDF needs a password to open (unreadable files count as not locked)."""
+
+    try:
+        return rag.pdf_lock_state(path) == "locked"
+    except Exception:
+        return False
+
+
+# FUNCTION 6
+def save_document(name, data):
     """
-    Writes an uploaded PDF into the PDF folder (replacing a file of the same name).
+    Writes an uploaded PDF or image into the documents folder (replacing a file
+    of the same name), after checking the bytes really are that type.
 
     Args:
-        name: A name from safe_pdf_name.
+        name: A name from safe_document_name.
         data: The file's bytes.
 
     Returns:
@@ -145,15 +176,36 @@ def save_pdf(name, data):
 
     if len(data) > MAX_UPLOAD_BYTES:
         return f"Larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
-    if not data.startswith(b"%PDF-"):
-        return "Not a valid PDF"
+    if not _looks_like(name, data):
+        return "Not a valid " + ("PDF" if name.lower().endswith(".pdf") else "image of that type")
     rag.ensure_paths()
     (rag.PDF_PATH / name).write_bytes(data)
 
     return None
 
 
-# FUNCTION 6
+# FUNCTION 7
+def _looks_like(name, data):
+    """Whether a file's first bytes match its extension (a renamed file doesn't pass)."""
+
+    ext = Path(name).suffix.lower()
+    if ext == ".pdf":
+        return data.startswith(b"%PDF-")
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext in (".tif", ".tiff"):
+        return data[:4] in (b"II*\x00", b"MM\x00*")
+    if ext == ".webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if ext == ".bmp":
+        return data.startswith(b"BM")
+
+    return False
+
+
+# FUNCTION 8
 def delete_document(name):
     """
     Removes a PDF everywhere: its chunks, its manifest entry, and the file.
@@ -179,7 +231,7 @@ def delete_document(name):
 
 ########################################################################
 # ___ SECTION 3: EXPLORER ___
-# FUNCTION 7
+# FUNCTION 9
 def overview():
     """
     A summary of the Chroma collection for the Database page.
@@ -208,7 +260,7 @@ def overview():
     return out
 
 
-# FUNCTION 8
+# FUNCTION 10
 def browse_chunks(source=None, contains=None, offset=0, limit=20):
     """
     Lists stored chunks in reading order (by source, then page), optionally
@@ -249,7 +301,7 @@ def browse_chunks(source=None, contains=None, offset=0, limit=20):
     return {"total": len(rows), "chunks": chunks}
 
 
-# FUNCTION 9
+# FUNCTION 11
 def search_chunks(query, k=5):
     """
     Runs the same similarity search single-pass chat uses, but returns the

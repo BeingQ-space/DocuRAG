@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useChat } from "./chat-context";
+import { Icon } from "./icons";
+import { Tooltip } from "./ui-controls";
+import { API_URL, useChat } from "./chat-context";
 import { buildTranscript, type TranscriptFormat } from "./transcript";
 
 const ACTIONS: { label: string; format: TranscriptFormat; kind: "copy" | "download" }[] = [
@@ -10,6 +12,15 @@ const ACTIONS: { label: string; format: TranscriptFormat; kind: "copy" | "downlo
   { label: "Download .md", format: "markdown", kind: "download" },
   { label: "Download .txt", format: "plain", kind: "download" },
 ];
+
+// The visible conversation as the PDF export expects it.
+function pdfMessages(messages: ReturnType<typeof useChat>["messages"]) {
+  return messages.map((m) =>
+    m.role === "assistant"
+      ? { role: "assistant", content: m.content, citations: m.citations, model: m.meta.reportedModel ?? m.meta.model, freeform: !!m.meta.freeform }
+      : { role: m.role, content: m.content }
+  );
+}
 
 // Copies or downloads the whole visible conversation, from either view.
 // Download name from the chat's title, e.g. "docurag-chat-hipaa-breach-deadlines.md".
@@ -34,6 +45,28 @@ export function ChatExport() {
   function flash(text: string) {
     setNotice(text);
     setTimeout(() => setNotice(null), 1800);
+  }
+
+  // Made by the API (selectable text, the app's typeface), then saved like the others.
+  async function downloadPdf() {
+    setOpen(false);
+    try {
+      const res = await fetch(`${API_URL}/export/pdf`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: activeTitle, messages: pdfMessages(messages) }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const url = URL.createObjectURL(await res.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = transcriptFileName(activeTitle, "pdf");
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      flash("Downloaded PDF");
+    } catch {
+      flash("Couldn't make the PDF");
+    }
   }
 
   async function run(format: TranscriptFormat, kind: "copy" | "download") {
@@ -61,19 +94,22 @@ export function ChatExport() {
   return (
     <div className="relative" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
       {open && <div aria-hidden="true" className="fixed inset-0 z-10" onClick={() => setOpen(false)} />}
-      <button
-        type="button"
-        disabled={messages.length === 0}
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className="glass relative z-20 flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition-colors duration-200 hover:text-accent active:scale-95 disabled:opacity-40"
-      >
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-          <rect x="9" y="9" width="11" height="11" rx="2" />
-          <path d="M5 15V6a2 2 0 012-2h9" strokeLinecap="round" />
-        </svg>
-        <span aria-live="polite">{notice ?? "Copy chat"}</span>
-      </button>
+      <Tooltip label={notice ?? "Copy or download this chat"} show={!!notice} hidden={open}>
+        <button
+          type="button"
+          disabled={messages.length === 0}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          aria-label="Copy or download this chat"
+          onClick={() => setOpen((o) => !o)}
+          className="glass relative z-20 flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 hover:text-accent active:scale-95 disabled:opacity-40"
+        >
+          <Icon name="share" />
+        </button>
+      </Tooltip>
+      <span aria-live="polite" className="sr-only">
+        {notice ?? ""}
+      </span>
       <div
         inert={!open}
         className={`glass-menu absolute right-0 z-20 mt-2 flex w-52 origin-top-right flex-col rounded-xl p-1 transition duration-150 ease-out motion-reduce:transition-none ${
@@ -90,6 +126,13 @@ export function ChatExport() {
             {a.label}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={() => void downloadPdf()}
+          className="rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 hover:bg-accent/15 hover:text-accent"
+        >
+          Download .pdf
+        </button>
       </div>
     </div>
   );

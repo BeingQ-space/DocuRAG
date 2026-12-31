@@ -13,13 +13,24 @@ import { createMemoryStore, createPersistentStore, type SaveStatus } from "./cha
 import { checkCitations, uncitedStatements, type CitationCheck } from "./citation-check";
 
 export type Citation = { index: number; label: string };
-export type Passage = { index: number; source: string; page: string; text: string };
+export type Passage = {
+  index: number;
+  source: string;
+  page: string;
+  text: string;
+  distance?: number | null; // similarity distance from the question (lower = closer)
+  ocr?: boolean; // read with OCR (a scanned page or an image)
+};
 export type TraceStep = {
   step: number;
   type: string;
   tool?: string | null;
   query?: string | null;
   k?: number | null;
+  ms?: number | null; // how long this search (or the final answer) took
+  decide_ms?: number | null; // how long the model took to decide on this step
+  results?: number | null; // passages this search returned
+  new?: number | null; // of those, passages not seen in earlier searches
 };
 
 // What we know about the model call behind one answer. `model` is what was
@@ -34,6 +45,7 @@ export type AnswerMeta = {
   loadSeconds: number | null;
   latencyMs: number;
   route?: "chat" | "search" | null; // single-pass routing: "chat" means no documents were searched
+  freeform?: boolean; // answered in Freeform mode: the model's own knowledge, not the user's files
 };
 
 export type AskResult = {
@@ -49,9 +61,10 @@ export type AskResult = {
   historyTurns: number; // earlier turns sent as memory
   citationCheck: CitationCheck[];
   plannerReply?: string | null; // the routing planner's raw reply (single-pass with routing)
+  timings?: Record<string, number> | null; // milliseconds per stage: route, rewrite, retrieve, generate
 };
 
-export type HistoryTurn = { question: string; answer: string };
+export type HistoryTurn = { question: string; answer: string; freeform: boolean };
 
 // One search match, pointing at a question or answer in any chat and version.
 export type SearchHit = {
@@ -85,6 +98,7 @@ export type Version = {
   id: string;
   question: string;
   memory: boolean; // whether conversation memory was on when it was sent
+  freeform?: boolean; // asked in Freeform mode (the model's own knowledge, no files)
   askedAt?: number; // ms since epoch; missing on chats saved before timestamps
   answeredAt?: number;
   reply: Reply | null;
@@ -95,7 +109,21 @@ export type Version = {
 // One question slot, holding every version of that question.
 export type Turn = { id: string; versions: Version[]; active: number };
 
-export type Conversation = { id: string; title: string; root: Turn | null };
+export type RailTab = "Trace" | "Citations" | "Backend" | "Controls";
+export type Inspected = { versionId: string; index: number; nonce: number }; // a clicked citation
+
+// Any version in the tree, on the shown branch or not.
+export function findVersion(turn: Turn | null, id: string): Version | null {
+  if (!turn) return null;
+  for (const v of turn.versions) {
+    if (v.id === id) return v;
+    const found = findVersion(v.next, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+export type Conversation = { id: string; title: string; root: Turn | null; freeform?: boolean }; // freeform: Freeform mode
 
 // The flat list the views render: the versions currently shown, top to bottom.
 export type Message =
@@ -107,6 +135,7 @@ export type Message =
       version: number;
       versions: number;
       memory: boolean;
+      freeform?: boolean; // asked in Freeform mode
       at?: number; // when it was asked
     }
   | ({ versionId: string; turnId: string; at?: number } & Reply); // at: when the reply arrived
@@ -133,6 +162,10 @@ type ChatState = {
   newChat: () => void;
   selectChat: (id: string) => void;
   deleteChat: (id: string) => void;
+  prefs: Settings; // every saved preference, for Settings and the views
+  setPref: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+  freeform: boolean; // the open chat is in Freeform mode
+  setFreeform: (value: boolean) => void;
   importChats: (raw: unknown) => number; // merges a backup; returns chats added, throws if it isn't one
   clearChats: () => void;
   saveStatus: SaveStatus; // whether chats could be saved in the browser
@@ -142,6 +175,12 @@ type ChatState = {
   setSidebarCollapsed: (value: boolean) => void;
   railCollapsed: boolean;
   setRailCollapsed: (value: boolean) => void;
+  railTab: RailTab;
+  setRailTab: (tab: RailTab) => void;
+  inspected: Inspected | null; // the citation last clicked in an answer
+  inspectedResult: AskResult | null; // that answer's result, for the right rail
+  inspectCitation: (versionId: string, index: number) => void;
+  clearInspect: () => void;
   providers: ProviderInfo[] | null;
   modelsError: boolean;
   selection: Selection | null;
@@ -205,6 +244,7 @@ export function pathMessages(root: Turn | null): Message[] {
       version: turn.active + 1,
       versions: turn.versions.length,
       memory: version.memory,
+      freeform: version.freeform,
       at: version.askedAt,
     });
     if (version.reply) out.push({ ...version.reply, versionId: version.id, turnId: turn.id, at: version.answeredAt });
@@ -257,7 +297,8 @@ export function historyBefore(root: Turn | null, stopTurnId: string | null, limi
   const out: HistoryTurn[] = [];
   for (const { turn, version } of activePath(root)) {
     if (turn.id === stopTurnId) break;
-    if (version.reply?.role === "assistant") out.push({ question: version.question, answer: version.reply.content });
+    if (version.reply?.role === "assistant")
+      out.push({ question: version.question, answer: version.reply.content, freeform: !!version.freeform });
   }
   return out.slice(-limit);
 }
@@ -350,6 +391,21 @@ export function memorySwitches(messages: Message[]): Map<number, boolean> {
   return out;
 }
 
+// Questions where the mode differs from the question before it (chats start in
+// Sourced mode), mapped to "is Freeform", so the views can mark the switch.
+export function modeSwitches(messages: Message[]): Map<number, boolean> {
+  const out = new Map<number, boolean>();
+  let prev = false;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "user") continue;
+    const freeform = !!m.freeform;
+    if (freeform !== prev) out.set(i, freeform);
+    prev = freeform;
+  }
+  return out;
+}
+
 // The [n] markers the model actually used in its answer.
 function citedIndices(answer: string): number[] {
   const found = new Set<number>();
@@ -384,7 +440,7 @@ function isUsable(sel: Selection | null, providers: ProviderInfo[]): sel is Sele
 
 type SavedChats = { v: 1; conversations: Conversation[]; activeId: string };
 
-type Settings = {
+export type Settings = {
   agentic: boolean;
   topK: number;
   renderMarkdown: boolean;
@@ -394,6 +450,22 @@ type Settings = {
   view: View;
   sidebarCollapsed: boolean;
   railCollapsed: boolean;
+  textSize: "small" | "default" | "large";
+  motion: "system" | "reduce"; // "reduce" turns animations off even if the system allows them
+  showDetails: boolean; // tokens and timing under answers
+  newChatFreeform: boolean; // new chats start in Freeform mode
+  memoryTurns: number; // earlier turns sent as memory (1-10)
+  showCitationNotes: boolean; // citation-check warnings under answers
+  showUncitedNotes: boolean; // uncited-statement notes under answers
+  // Privacy: anything that reveals when or where DocuRAG is used, or what's in it
+  showFileDates: boolean; // added / indexed / modified dates on the Documents page (off by default)
+  timeZone: string; // "local" or an IANA zone like "America/New_York"
+  dateFormat: "relative" | "date" | "datetime" | "iso";
+  showActivity: boolean; // questions-per-day chart on Insights (off by default)
+  showSystemDetails: boolean; // platform, Python version, hardware on Insights
+  showMessageTimes: boolean; // "5 minutes ago" on hover under messages
+  showDocNames: boolean; // document names in Insights charts (off: "Document 1, 2...")
+  collapsedSections: string[]; // ids of collapsed cards, remembered across visits
 };
 
 const DEFAULT_CHATS: SavedChats = {
@@ -412,6 +484,21 @@ const DEFAULT_SETTINGS: Settings = {
   view: "chat",
   sidebarCollapsed: false,
   railCollapsed: false,
+  textSize: "default",
+  motion: "system",
+  showDetails: true,
+  newChatFreeform: false,
+  memoryTurns: 6,
+  showCitationNotes: true,
+  showUncitedNotes: true,
+  showFileDates: false,
+  timeZone: "local",
+  dateFormat: "date",
+  showActivity: false,
+  showSystemDetails: true,
+  showMessageTimes: true,
+  showDocNames: true,
+  collapsedSections: [],
 };
 
 // Answers still pending when the page closed can never arrive; say so.
@@ -460,6 +547,17 @@ export function shrinkChats(saved: SavedChats): SavedChats {
 }
 
 // Keeps known settings with the right types; anything else falls back to defaults.
+// "local", or a time zone this browser knows (a saved zone could come from another machine).
+function validTimeZone(zone: string): boolean {
+  if (zone === "local") return true;
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function reviveSettings(raw: unknown): Settings | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Partial<Settings>;
@@ -475,6 +573,26 @@ export function reviveSettings(raw: unknown): Settings | null {
     view: r.view === "terminal" ? "terminal" : "chat",
     sidebarCollapsed: bool(r.sidebarCollapsed, DEFAULT_SETTINGS.sidebarCollapsed),
     railCollapsed: bool(r.railCollapsed, DEFAULT_SETTINGS.railCollapsed),
+    textSize: r.textSize === "small" || r.textSize === "large" ? r.textSize : "default",
+    motion: r.motion === "reduce" ? "reduce" : "system",
+    showDetails: bool(r.showDetails, DEFAULT_SETTINGS.showDetails),
+    newChatFreeform: bool(r.newChatFreeform, DEFAULT_SETTINGS.newChatFreeform),
+    memoryTurns:
+      typeof r.memoryTurns === "number" && r.memoryTurns >= 1 && r.memoryTurns <= 10
+        ? Math.round(r.memoryTurns)
+        : DEFAULT_SETTINGS.memoryTurns,
+    showCitationNotes: bool(r.showCitationNotes, DEFAULT_SETTINGS.showCitationNotes),
+    showUncitedNotes: bool(r.showUncitedNotes, DEFAULT_SETTINGS.showUncitedNotes),
+    showFileDates: bool(r.showFileDates, DEFAULT_SETTINGS.showFileDates),
+    timeZone: typeof r.timeZone === "string" && validTimeZone(r.timeZone) ? r.timeZone : "local",
+    dateFormat: r.dateFormat === "relative" || r.dateFormat === "datetime" || r.dateFormat === "iso" ? r.dateFormat : "date",
+    showActivity: bool(r.showActivity, DEFAULT_SETTINGS.showActivity),
+    showSystemDetails: bool(r.showSystemDetails, DEFAULT_SETTINGS.showSystemDetails),
+    showMessageTimes: bool(r.showMessageTimes, DEFAULT_SETTINGS.showMessageTimes),
+    showDocNames: bool(r.showDocNames, DEFAULT_SETTINGS.showDocNames),
+    collapsedSections: Array.isArray(r.collapsedSections)
+      ? r.collapsedSections.filter((x): x is string => typeof x === "string").slice(0, 50)
+      : [],
   };
 }
 
@@ -514,6 +632,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const { conversations, activeId } = saved;
   const { selection, agentic, topK, renderMarkdown, memory } = settings;
   const [pending, setPending] = useState<{ chatId: string; versionId: string } | null>(null);
+  const [railTab, setRailTab] = useState<RailTab>("Trace");
+  const [inspected, setInspected] = useState<Inspected | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [modelsError, setModelsError] = useState(false);
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -564,7 +684,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   function newChat() {
     if (!active.root) return; // already on an empty chat
     const id = makeId("chat");
-    chatStore.set((s) => ({ ...s, conversations: [{ id, title: "New chat", root: null }, ...s.conversations], activeId: id }));
+    const freeform = settings.newChatFreeform;
+    chatStore.set((s) => ({ ...s, conversations: [{ id, title: "New chat", root: null, freeform }, ...s.conversations], activeId: id }));
   }
 
   function importChats(raw: unknown): number {
@@ -601,7 +722,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   // Sends one question and stores the answer on that exact version, even if
   // the user switches chats or versions while waiting.
-  async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[]) {
+  async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[], freeform: boolean) {
     setPending({ chatId, versionId });
     const controller = new AbortController();
     abort.current = controller;
@@ -617,7 +738,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({
           question,
           top_k: topK,
-          mode: agentic ? "agentic" : "single_pass",
+          mode: freeform ? "freeform" : agentic ? "agentic" : "single_pass",
           ...(selection ?? {}),
           history,
           route: settings.smallTalk,
@@ -641,6 +762,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         loadSeconds: data.load_seconds ?? null,
         latencyMs: Math.round(performance.now() - started),
         route: data.route ?? null,
+        freeform: data.mode === "freeform",
       };
       const citationCheck = checkCitations(data.answer, data.passages ?? []);
       setReply(
@@ -651,7 +773,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           meta,
           unknownCitations: cited.filter((n) => !citations.some((x) => x.index === n)),
           citationCheck,
-          uncited: meta.route === "chat" ? [] : uncitedStatements(data.answer),
+          uncited: meta.route === "chat" || meta.freeform ? [] : uncitedStatements(data.answer),
         },
         {
           question,
@@ -666,6 +788,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           historyTurns: history.length,
           citationCheck,
           plannerReply: data.planner_reply ?? null,
+          timings: data.timings ?? null,
         }
       );
     } catch {
@@ -685,14 +808,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }
 
   async function send(raw: string) {
+    setInspected(null); // the rail follows the new answer
     const question = raw.trim();
     if (!question || pending) return;
     const chatId = active.id;
     const versionId = makeId("v");
-    const history = memory ? historyBefore(active.root, null) : [];
+    const history = memory ? historyBefore(active.root, null, settings.memoryTurns) : [];
+    const freeform = !!active.freeform;
     const turn: Turn = {
       id: makeId("t"),
-      versions: [{ id: versionId, question, memory, askedAt: Date.now(), reply: null, result: null, next: null }],
+      versions: [{ id: versionId, question, memory, freeform, askedAt: Date.now(), reply: null, result: null, next: null }],
       active: 0,
     };
     setConversations((cs) =>
@@ -702,25 +827,27 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           : c
       )
     );
-    await ask(chatId, versionId, question, history);
+    await ask(chatId, versionId, question, history, freeform);
   }
 
   // Saves the edit as a new version of that question and asks it. Earlier
   // versions, with everything below them, stay reachable with the arrows.
   async function editQuestion(turnId: string, raw: string) {
+    setInspected(null);
     const question = raw.trim();
     if (!question || pending) return;
     const chatId = active.id;
     const versionId = makeId("v");
-    const history = memory ? historyBefore(active.root, turnId) : [];
+    const history = memory ? historyBefore(active.root, turnId, settings.memoryTurns) : [];
+    const freeform = !!active.freeform;
     updateRoot(chatId, (r) =>
       updateTurn(r, turnId, (t) => ({
         ...t,
-        versions: [...t.versions, { id: versionId, question, memory, askedAt: Date.now(), reply: null, result: null, next: null }],
+        versions: [...t.versions, { id: versionId, question, memory, freeform, askedAt: Date.now(), reply: null, result: null, next: null }],
         active: t.versions.length,
       }))
     );
-    await ask(chatId, versionId, question, history);
+    await ask(chatId, versionId, question, history, freeform);
   }
 
   // Asks the shown version of a question again, as a new version with the same
@@ -763,6 +890,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         newChat,
         selectChat: setActiveId,
         deleteChat,
+        prefs: settings,
+        setPref: setSetting,
+        freeform: !!active.freeform,
+        setFreeform: (v) => setConversations((cs) => cs.map((c) => (c.id === active.id ? { ...c, freeform: v } : c))),
         importChats,
         clearChats,
         saveStatus,
@@ -772,6 +903,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setSidebarCollapsed: (v) => setSetting("sidebarCollapsed", v),
         railCollapsed: settings.railCollapsed,
         setRailCollapsed: (v) => setSetting("railCollapsed", v),
+        railTab,
+        setRailTab,
+        inspected,
+        inspectedResult: inspected ? (findVersion(active.root, inspected.versionId)?.result ?? null) : null,
+        inspectCitation: (versionId, index) => {
+          setInspected((p) => ({ versionId, index, nonce: (p?.nonce ?? 0) + 1 }));
+          setRailTab("Citations");
+          setSetting("railCollapsed", false);
+        },
+        clearInspect: () => setInspected(null),
         providers,
         modelsError,
         selection,

@@ -44,6 +44,8 @@ certifi==2026.7.22
     #   httpx
     #   kubernetes
     #   requests
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+    # via cryptography
 charset-normalizer==3.5.2
     # via requests
 chromadb==1.5.9
@@ -57,9 +59,14 @@ click==8.5.0
 colorama==0.4.6 ; os_name == 'nt' or sys_platform == 'win32'
     # via
     #   build
+    #   colorlog
     #   loguru
     #   tqdm
     #   typer
+colorlog==6.12.0
+    # via rapidocr
+cryptography==51.0.1
+    # via docu-rag
 distro==1.9.0
     # via langsmith
 docstring-parser==0.18.0
@@ -76,6 +83,10 @@ filelock==4.0.9
     # via huggingface-hub
 flatbuffers==25.12.19
     # via onnxruntime
+fonttools==4.69.1
+    # via fpdf2
+fpdf2==2.9.0
+    # via docu-rag
 frozenlist==1.8.0
     # via
     #   aiohttp
@@ -235,16 +246,23 @@ numpy==2.5.3
     #   langchain-chroma
     #   langchain-community
     #   onnxruntime
+    #   opencv-python-headless
     #   pandas
+    #   rapidocr
+    #   shapely
 oauthlib==4.0.0
     # via requests-oauthlib
 ollama==0.6.3
     # via langchain-ollama
+omegaconf==2.4.0
+    # via rapidocr
 onnxruntime==1.30.0
     # via
     #   chromadb
     #   docu-rag
     #   fastembed
+opencv-python-headless==5.1.0.95
+    # via rapidocr
 opentelemetry-api==1.45.0
     # via
     #   chromadb
@@ -293,7 +311,9 @@ pandas==3.0.6
 pillow==12.3.0
     # via
     #   fastembed
+    #   fpdf2
     #   gradio
+    #   rapidocr
 propcache==0.5.4
     # via
     #   aiohttp
@@ -309,6 +329,10 @@ py-rust-stemmers==0.1.8
     # via fastembed
 pybase64==1.5.0
     # via chromadb
+pyclipper==1.4.0
+    # via rapidocr
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+    # via cffi
 pydantic==2.13.5
     # via
     #   anthropic
@@ -335,6 +359,8 @@ pydub==0.25.1
 pygments==2.21.0
     # via rich
 pypdf==6.19.0
+    # via docu-rag
+pypdfium2==5.16.1
     # via docu-rag
 pypika==0.51.1
     # via chromadb
@@ -364,7 +390,11 @@ pyyaml==6.0.3
     #   langchain-classic
     #   langchain-community
     #   langchain-core
+    #   omegaconf
+    #   rapidocr
     #   uvicorn
+rapidocr==3.10.1
+    # via docu-rag
 referencing==0.37.0
     # via
     #   jsonschema
@@ -376,6 +406,7 @@ requests==2.34.2
     #   langchain-classic
     #   langchain-community
     #   langsmith
+    #   rapidocr
     #   requests-oauthlib
     #   requests-toolbelt
 requests-oauthlib==2.0.0
@@ -394,12 +425,15 @@ safehttpx==0.1.7
     # via gradio
 semantic-version==2.10.0
     # via gradio
+shapely==2.2.0
+    # via rapidocr
 shellingham==1.5.4
     # via typer
 six==1.17.0
     # via
     #   kubernetes
     #   python-dateutil
+    #   rapidocr
 sniffio==1.3.1
     # via
     #   anthropic
@@ -428,6 +462,7 @@ tqdm==4.70.1
     #   chromadb
     #   fastembed
     #   huggingface-hub
+    #   rapidocr
 truststore==0.10.4 ; sys_platform != 'emscripten'
     # via
     #   httpcore2

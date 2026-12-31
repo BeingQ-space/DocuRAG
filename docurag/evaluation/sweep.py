@@ -190,7 +190,7 @@ def main(argv=None):
     if errors:
         print("The question file has problems:\n  " + "\n  ".join(errors), file=sys.stderr)
         return 1
-    if not list(rag.PDF_PATH.glob("*.pdf")):
+    if not rag.document_files():
         print(f"No PDFs in {rag.PDF_PATH.resolve()}; add some first.", file=sys.stderr)
         return 1
 

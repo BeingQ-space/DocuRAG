@@ -1,14 +1,19 @@
 "use client";
 
-import { useId, useState, type ReactNode } from "react";
-import { PROVIDER_LABEL, useChat, type AskResult, type TraceStep } from "./chat-context";
+import { useEffect, useState, type ReactNode } from "react";
+import { scrollWithin } from "./scroll";
+import { SwitchRow } from "./ui-controls";
+import { Icon } from "./icons";
+import { PROVIDER_LABEL, useChat, type AskResult, type RailTab } from "./chat-context";
 
-const TABS = ["Trace", "Citations", "Backend", "Controls"] as const;
-type Tab = (typeof TABS)[number];
+const TABS: RailTab[] = ["Trace", "Citations", "Backend", "Controls"];
 
 export function ActivityPanel() {
-  const [tab, setTab] = useState<Tab>("Trace");
-  const { lastResult, railCollapsed: collapsed, setRailCollapsed } = useChat();
+  const { lastResult, inspectedResult, inspected, clearInspect, railTab: tab, setRailTab: setTab, railCollapsed: collapsed, setRailCollapsed } =
+    useChat();
+  // A clicked citation shows that answer's details; otherwise the latest answer's.
+  const result = inspectedResult ?? lastResult;
+  const highlight = inspectedResult && inspected ? { index: inspected.index, nonce: inspected.nonce } : null;
   const fade = `transition-opacity duration-200 motion-reduce:transition-none ${
     collapsed ? "pointer-events-none opacity-0" : "opacity-100"
   }`;
@@ -64,7 +69,7 @@ export function ActivityPanel() {
               onClick={() => setTab(t)}
               className={`rounded-lg px-1 py-1.5 text-xs transition-colors duration-200 motion-reduce:transition-none ${
                 tab === t
-                  ? "bg-accent font-bold text-white dark:text-[#0B1220]"
+                  ? "bg-accent font-bold text-on-accent"
                   : "font-semibold text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -74,9 +79,17 @@ export function ActivityPanel() {
         </div>
 
         <div inert={collapsed} className={fade}>
-          {tab === "Trace" && <TraceTab result={lastResult} />}
-          {tab === "Citations" && <CitationsTab result={lastResult} />}
-          {tab === "Backend" && <BackendTab result={lastResult} />}
+          {inspectedResult && inspectedResult !== lastResult && (
+            <p className="mb-3 flex items-center justify-between gap-2 rounded-lg bg-accent/10 px-2.5 py-1.5 text-xs">
+              <span className="text-muted-foreground">Showing an earlier answer</span>
+              <button type="button" onClick={clearInspect} className="font-semibold text-accent">
+                Show latest
+              </button>
+            </p>
+          )}
+          {tab === "Trace" && <TraceTab result={result} />}
+          {tab === "Citations" && <CitationsTab result={result} highlight={highlight} />}
+          {tab === "Backend" && <BackendTab result={result} />}
           {tab === "Controls" && <ControlsTab />}
         </div>
       </div>
@@ -88,99 +101,313 @@ function Empty() {
   return <p className="text-sm text-muted-foreground">Ask a question to see how it was answered.</p>;
 }
 
-function describeStep(t: TraceStep): string {
-  if (t.type === "tool_call" && t.tool === "search_documents") {
-    return `Searched for "${t.query ?? ""}" (${t.k ?? "?"} passages)`;
-  }
-  if (t.type === "tool_call") return `Called ${t.tool ?? "a tool"}`;
-  if (t.type === "final_answer") return "Wrote the answer";
-  if (t.type === "max_iterations_reached") return "Hit the step limit before answering";
-  return t.type;
+// ---------- Trace: how the answer was made, as a timeline ----------
+
+type StepKind = "route" | "memory" | "search" | "answer" | "check" | "freeform" | "limit";
+type Step = { kind: StepKind; title: string; detail?: ReactNode; ms?: number | null; more?: ReactNode; warn?: boolean };
+
+function formatMs(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
-// The routing planner's raw reply, so every routing decision can be checked.
-function PlannerReply({ text }: { text?: string | null }) {
-  if (!text) return null;
+function StepIcon({ kind }: { kind: StepKind }) {
+  const paths: Record<StepKind, ReactNode> = {
+    route: <path d="M6 4v6a4 4 0 0 0 4 4h8M14 10l4 4-4 4M6 20v-4" />,
+    memory: <path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7v5l3 2" />,
+    search: <path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" />,
+    answer: <path d="M5 5h14v10H9l-4 4V5z" />,
+    check: <path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6l7-3zM9 12l2 2 4-4" />,
+    freeform: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z" />,
+    limit: <path d="M12 8v5M12 16.5v.5M10.3 3.9L2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />,
+  };
   return (
-    <p className="text-xs text-muted-foreground">
-      Planner&apos;s reply: <code className="break-all rounded bg-muted-foreground/15 px-1 py-0.5 font-mono">{text}</code>
-    </p>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths[kind]}
+    </svg>
   );
 }
 
-function TraceTab({ result }: { result: AskResult | null }) {
-  if (!result) return <Empty />;
-  if (result.meta.route === "chat") {
-    return (
-      <div className="flex flex-col gap-3">
-        <p className="text-sm text-muted-foreground">
-          No search: the planner judged this small talk or a question about DocuRAG, so it answered from the
-          conversation without looking at your documents.
-        </p>
-        <PlannerReply text={result.plannerReply} />
-      </div>
-    );
-  }
-  if (result.trace.length === 0) {
-    return (
-      <div className="flex flex-col gap-3 text-sm text-muted-foreground">
-        {result.searchQuery && (
-          <p>
-            Follow-up rewritten for search, using {result.historyTurns} earlier turn
-            {result.historyTurns === 1 ? "" : "s"}:{" "}
-            <span className="font-semibold text-foreground">&ldquo;{result.searchQuery}&rdquo;</span>
-          </p>
-        )}
-        <p>
-          Single-pass mode: one search for {result.passages.length} passages, then the answer. Turn on
-          Agentic to see each decision the model makes.
-        </p>
-        <PlannerReply text={result.plannerReply} />
-      </div>
-    );
-  }
+function Timeline({ steps }: { steps: Step[] }) {
   return (
-    <ol className="flex flex-col gap-3.5 text-sm">
-      {result.trace.map((t, i) => (
-        <li key={i} className="flex gap-2.5">
-          <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-accent text-[0.7rem] font-bold text-white dark:text-[#0B1220]">
-            {i + 1}
+    <ol className="flex flex-col">
+      {steps.map((s, i) => (
+        <li key={i} className="relative flex gap-3 pb-4 last:pb-0">
+          {i < steps.length - 1 && (
+            <span aria-hidden="true" className="absolute bottom-0 left-[13px] top-7 w-px bg-muted-foreground/20" />
+          )}
+          <span
+            className={`relative flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full ${
+              s.warn ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "bg-accent/15 text-accent"
+            }`}
+          >
+            <StepIcon kind={s.kind} />
           </span>
-          {describeStep(t)}
+          <div className="min-w-0 flex-1 pt-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-sm font-semibold">{s.title}</p>
+              {s.ms != null && <span className="flex-shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatMs(s.ms)}</span>}
+            </div>
+            {s.detail && <div className="mt-1 text-xs text-muted-foreground">{s.detail}</div>}
+            {s.more && (
+              <details className="mt-1 text-xs">
+                <summary className="text-muted-foreground hover:text-foreground">Details</summary>
+                <div className="mt-1 text-muted-foreground">{s.more}</div>
+              </details>
+            )}
+          </div>
         </li>
       ))}
     </ol>
   );
 }
 
-function CitationsTab({ result }: { result: AskResult | null }) {
+// Retrieved passages as chips: number, page, and distance (lower = closer); cited ones highlighted.
+function PassageChips({ result }: { result: AskResult }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {result.passages.map((p) => (
+        <span
+          key={p.index}
+          title={`${p.source}, page ${p.page}${p.distance != null ? `, distance ${p.distance.toFixed(3)}` : ""}${p.ocr ? ", read with OCR" : ""}`}
+          className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+            result.cited.includes(p.index) ? "bg-accent/15 text-accent" : "bg-muted-foreground/10 text-muted-foreground"
+          }`}
+        >
+          [{p.index}] p.{p.page}
+          {p.distance != null && <span className="ml-1 font-normal opacity-80">{p.distance.toFixed(2)}</span>}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function buildSteps(r: AskResult): Step[] {
+  const t = r.timings ?? {};
+  const steps: Step[] = [];
+  const files = new Set(r.passages.map((p) => p.source)).size;
+  if (r.mode === "freeform") {
+    steps.push({ kind: "freeform", title: "Freeform: no search", detail: "Answered from the model's own knowledge, not your files." });
+  } else {
+    if (r.meta.route) {
+      steps.push({
+        kind: "route",
+        title: r.meta.route === "chat" ? "Routed: no search needed" : "Routed: search your files",
+        detail: r.meta.route === "chat" ? "Judged small talk or a question about DocuRAG." : undefined,
+        ms: t.route_ms,
+        more: r.plannerReply ? <code className="break-all rounded bg-muted-foreground/15 px-1 py-0.5">{r.plannerReply}</code> : undefined,
+      });
+    }
+    if (r.historyTurns > 0) {
+      steps.push({
+        kind: "memory",
+        title: `Memory: ${r.historyTurns} earlier turn${r.historyTurns === 1 ? "" : "s"}`,
+        detail: r.searchQuery ? <>Follow-up rewritten to &ldquo;{r.searchQuery}&rdquo;</> : undefined,
+        ms: t.rewrite_ms,
+      });
+    }
+    if (r.mode === "agentic") {
+      let n = 0;
+      for (const s of r.trace) {
+        if (s.type === "tool_call") {
+          n += 1;
+          steps.push({
+            kind: "search",
+            title: `Search ${n}: “${s.query ?? ""}”`,
+            detail: s.results != null ? `${s.results} passages${s.new != null ? `, ${s.new} new` : ""}` : undefined,
+            ms: s.ms,
+            more: s.decide_ms != null ? `The model took ${formatMs(s.decide_ms)} to decide on this search.` : undefined,
+          });
+        } else if (s.type === "max_iterations_reached") {
+          steps.push({ kind: "limit", title: "Stopped at the step limit", detail: "The answer shows the latest passages, unverified.", warn: true });
+        }
+      }
+      if (r.passages.length > 0) {
+        steps.push({ kind: "search", title: `All passages: ${r.passages.length} from ${files} file${files === 1 ? "" : "s"}`, detail: <PassageChips result={r} /> });
+      }
+    } else if (r.meta.route !== "chat") {
+      steps.push({
+        kind: "search",
+        title: `Searched your files: ${r.passages.length} passages from ${files} file${files === 1 ? "" : "s"}`,
+        detail: <PassageChips result={r} />,
+        ms: t.retrieve_ms,
+      });
+    }
+  }
+  const final = r.trace.find((s) => s.type === "final_answer");
+  const tokens = r.meta.inputTokens !== null || r.meta.outputTokens !== null
+    ? `${(r.meta.inputTokens ?? 0).toLocaleString()} in, ${(r.meta.outputTokens ?? 0).toLocaleString()} out tokens`
+    : null;
+  steps.push({
+    kind: "answer",
+    title: "Answered",
+    detail: [r.meta.reportedModel ?? r.meta.model, tokens].filter(Boolean).join(", "),
+    ms: t.generate_ms ?? final?.ms ?? null,
+  });
+  if (r.mode !== "freeform" && r.meta.route !== "chat" && r.passages.length > 0) {
+    const weak = r.citationCheck.filter((c) => !c.supported).length;
+    steps.push({
+      kind: "check",
+      title: r.citationCheck.length === 0
+        ? "Citation check: nothing to check"
+        : weak
+          ? `Citation check: ${weak} of ${r.citationCheck.length} may not be supported`
+          : `Citation check: all ${r.citationCheck.length} cited sentences supported`,
+      detail: `${r.cited.length} of ${r.passages.length} passages cited`,
+      warn: weak > 0,
+    });
+  }
+  return steps;
+}
+
+function TraceTab({ result }: { result: AskResult | null }) {
+  if (!result) return <Empty />;
+  const mode = result.mode === "freeform" ? "Freeform" : result.mode === "agentic" ? "Agentic" : "Single-pass";
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span className="rounded-full bg-muted-foreground/10 px-2 py-0.5 font-semibold">{mode}</span>
+        <span className="tabular-nums">Total {formatMs(result.meta.latencyMs)}</span>
+      </div>
+      <Timeline steps={buildSteps(result)} />
+    </div>
+  );
+}
+
+function CitationsTab({ result, highlight }: { result: AskResult | null; highlight: { index: number; nonce: number } | null }) {
   if (!result) return <Empty />;
   if (result.passages.length === 0) {
     return <p className="text-sm text-muted-foreground">No passages were retrieved.</p>;
   }
+  // A new answer or a newly clicked citation starts fresh: groups open, filters off,
+  // and the clicked passage expanded, so it can't be hidden.
+  return <CitationsList key={`${result.question}|${result.answer.length}|${highlight?.nonce ?? 0}`} result={result} highlight={highlight} />;
+}
+
+function CitationsList({ result, highlight }: { result: AskResult; highlight: { index: number; nonce: number } | null }) {
+  const [citedOnly, setCitedOnly] = useState(false);
+  const [closed, setClosed] = useState<Set<string>>(() => new Set());
+  const [open, setOpen] = useState<Set<number>>(() => new Set(highlight ? [highlight.index] : []));
+  useEffect(() => {
+    if (highlight) scrollWithin(document.getElementById(`passage-${highlight.index}`), "nearest");
+  }, [highlight]);
+
+  const groups = new Map<string, AskResult["passages"]>();
+  for (const p of result.passages) groups.set(p.source, [...(groups.get(p.source) ?? []), p]);
+  const ds = result.passages.map((p) => p.distance).filter((d): d is number => d != null);
+  const lo = Math.min(...ds), hi = Math.max(...ds);
+  const closeness = (d: number) => (hi > lo ? 0.25 + 0.75 * ((hi - d) / (hi - lo)) : 1);
+  const allOpen = open.size === result.passages.length;
+  const toggle = <T,>(set: Set<T>, value: T) => {
+    const next = new Set(set);
+    if (next.has(value)) next.delete(value);
+    else next.add(value);
+    return next;
+  };
+
   return (
-    <ul className="flex flex-col gap-2 text-sm">
-      {result.passages.map((p) => (
-        <li key={p.index} className="glass rounded-lg px-3 py-2">
-          <details>
-            <summary className="cursor-pointer">
-              <span className="font-semibold">[{p.index}]</span> {p.source}, p.{p.page}
-              {result.cited.includes(p.index) &&
-                (weakOnly(result, p.index) ? (
-                  <span className="ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
-                    cited, weak support
-                  </span>
-                ) : (
-                  <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
-                    cited
-                  </span>
-                ))}
-            </summary>
-            <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{p.text}</p>
-          </details>
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="text-muted-foreground">
+          {result.passages.length} passages from {groups.size} file{groups.size === 1 ? "" : "s"}, {result.cited.length} cited
+        </span>
+        <span className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-pressed={citedOnly}
+            onClick={() => setCitedOnly((v) => !v)}
+            className={`rounded-full px-2 py-0.5 font-semibold transition-colors ${citedOnly ? "bg-accent text-on-accent" : "bg-muted-foreground/10 text-muted-foreground hover:text-foreground"}`}
+          >
+            Cited only
+          </button>
+          <button
+            type="button"
+            onClick={() => setOpen(allOpen ? new Set() : new Set(result.passages.map((p) => p.index)))}
+            className="rounded-full px-2 py-0.5 font-semibold text-muted-foreground hover:text-foreground"
+          >
+            {allOpen ? "Collapse all" : "Expand all"}
+          </button>
+        </span>
+      </div>
+      {[...groups.entries()].map(([source, passages]) => {
+        const shown = citedOnly ? passages.filter((p) => result.cited.includes(p.index)) : passages;
+        if (shown.length === 0) return null;
+        const groupOpen = !closed.has(source);
+        const cited = passages.filter((p) => result.cited.includes(p.index)).length;
+        return (
+          <section key={source} className="glass rounded-xl">
+            <button
+              type="button"
+              aria-expanded={groupOpen}
+              onClick={() => setClosed(toggle(closed, source))}
+              className="flex w-full items-center gap-2 px-3 py-2.5 text-left"
+            >
+              <span className="flex-shrink-0 text-accent">
+                <Icon name="file" size={14} />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={source}>
+                {source}
+              </span>
+              {cited > 0 && <span className="flex-shrink-0 rounded-full bg-accent/15 px-1.5 py-0.5 text-[11px] font-semibold text-accent">{cited} cited</span>}
+              <span className="flex-shrink-0 rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                {shown.length}
+              </span>
+              <span className={`flex-shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${groupOpen ? "" : "-rotate-90"}`}>
+                <Icon name="chevron" size={14} />
+              </span>
+            </button>
+            {groupOpen && (
+              <ul className="flex flex-col gap-1 px-1.5 pb-1.5">
+                {shown.map((p) => {
+                  const isCited = result.cited.includes(p.index);
+                  const weak = isCited && weakOnly(result, p.index);
+                  const isOpen = open.has(p.index);
+                  const hot = highlight?.index === p.index;
+                  return (
+                    <li
+                      key={p.index}
+                      id={`passage-${p.index}`}
+                      className={`rounded-lg transition-shadow duration-300 ${hot ? "ring-2 ring-accent" : ""} ${isOpen ? "bg-muted-foreground/5" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() => setOpen(toggle(open, p.index))}
+                        className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left text-xs hover:bg-muted-foreground/10"
+                      >
+                        <span
+                          className={`flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-md px-1 text-[11px] font-bold ${
+                            isCited ? "bg-accent text-on-accent" : "bg-muted-foreground/15 text-muted-foreground"
+                          }`}
+                        >
+                          {p.index}
+                        </span>
+                        <span className="tabular-nums text-muted-foreground">p. {p.page}</span>
+                        {p.distance != null && (
+                          <span className="flex items-center gap-1.5" title={`Distance ${p.distance.toFixed(3)} (lower is closer)`}>
+                            <span className="h-1.5 w-12 rounded-full bg-muted-foreground/15" aria-hidden="true">
+                              <span className="block h-1.5 rounded-full bg-accent" style={{ width: `${Math.round(closeness(p.distance) * 100)}%` }} />
+                            </span>
+                            <span className="tabular-nums text-muted-foreground">{p.distance.toFixed(2)}</span>
+                          </span>
+                        )}
+                        <span className="ml-auto flex items-center gap-1">
+                          {weak && <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">weak</span>}
+                          {p.ocr && <span className="rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">OCR</span>}
+                          <span className={`text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${isOpen ? "rotate-180" : ""}`}>
+                            <Icon name="chevron" size={12} />
+                          </span>
+                        </span>
+                      </button>
+                      {isOpen && <p className="whitespace-pre-wrap px-2 pb-2.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">{p.text}</p>}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -213,7 +440,13 @@ function BackendTab({ result }: { result: AskResult | null }) {
     ["Model reported", m.reportedModel ?? "not reported"],
     ["Model load", load],
     ["Tokens in / out", tokens],
-    ["Mode", result.mode === "agentic" ? "Agentic" : "Single-pass"],
+    ["Mode", result.mode === "freeform" ? "Freeform (no files)" : result.mode === "agentic" ? "Agentic" : "Single-pass"],
+    [
+      "Time by stage",
+      Object.entries(result.timings ?? {})
+        .map(([k, v]) => `${({ route_ms: "route", rewrite_ms: "rewrite", retrieve_ms: "search", generate_ms: "answer" } as Record<string, string>)[k] ?? k} ${formatMs(v)}`)
+        .join(", ") || "–",
+    ],
     [
       "Route",
       result.meta.route === "chat" ? "No search (small talk)" : result.meta.route === "search" ? "Searched" : "–",
@@ -250,54 +483,10 @@ function clampTopK(value: string): number {
   return Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 5;
 }
 
-// A sliding on/off switch with its label and a short explanation.
-function SwitchRow({
-  label,
-  checked,
-  onChange,
-  hint,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-  hint: ReactNode;
-}) {
-  const id = useId();
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-3">
-        <label htmlFor={id} className="text-muted-foreground">
-          {label}
-        </label>
-        <button
-          id={id}
-          type="button"
-          role="switch"
-          aria-checked={checked}
-          onClick={() => onChange(!checked)}
-          className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none ${
-            checked ? "bg-accent" : "bg-muted-foreground/30"
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 motion-reduce:transition-none ${
-              checked ? "translate-x-[22px]" : "translate-x-0.5"
-            }`}
-          />
-        </button>
-      </div>
-      <span className="text-xs text-muted-foreground">{hint}</span>
-    </div>
-  );
-}
-
 function ControlsTab() {
   const {
     topK,
     setTopK,
-    renderMarkdown,
-    setRenderMarkdown,
     memory,
     setMemory,
     smallTalk,
@@ -305,8 +494,6 @@ function ControlsTab() {
     agentic,
     setAgentic,
   } = useChat();
-  const seg = "rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors duration-200";
-  const on = "bg-accent text-white dark:text-[#0B1220]";
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -314,7 +501,7 @@ function ControlsTab() {
         label="Agentic mode"
         checked={agentic}
         onChange={setAgentic}
-        hint="The model decides whether and what to search, and can search again. Slower; each step shows in Trace."
+        hint="The model decides whether and what to search, and can search again. Slower; each step shows in Trace. Not used in Freeform."
       />
       <SwitchRow
         label="Conversation memory"
@@ -333,28 +520,6 @@ function ControlsTab() {
         onChange={setSmallTalk}
         hint="A quick extra model call decides whether a message needs your documents. Single-pass only; agentic mode decides on its own."
       />
-
-      <div className="flex flex-col gap-1.5">
-        <span className="text-muted-foreground">Answer formatting</span>
-        <div role="group" aria-label="Answer formatting" className="glass inline-flex w-fit rounded-xl p-0.5">
-          <button
-            type="button"
-            aria-pressed={renderMarkdown}
-            onClick={() => setRenderMarkdown(true)}
-            className={`${seg} ${renderMarkdown ? on : "text-muted-foreground"}`}
-          >
-            Markdown
-          </button>
-          <button
-            type="button"
-            aria-pressed={!renderMarkdown}
-            onClick={() => setRenderMarkdown(false)}
-            className={`${seg} ${!renderMarkdown ? on : "text-muted-foreground"}`}
-          >
-            Plain text
-          </button>
-        </div>
-      </div>
 
       <div className="flex flex-col gap-1.5">
         <span className="text-muted-foreground">Passages per search</span>
