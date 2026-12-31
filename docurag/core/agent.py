@@ -23,6 +23,8 @@ P.S. File contains 2 sections and 3 functions.
 """
 
 
+import time
+
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
@@ -46,7 +48,10 @@ SYSTEM_PROMPT = (
     "answer text; just the bracketed number, and never copy the "
     "'(source=... page=...)' labels. Do not cite sources you don't/didn't use. "
     "Earlier turns of the conversation may come first: use them to understand "
-    "follow-up questions, but search for evidence and cite only retrieved passages."
+    "follow-up questions, but search for evidence and cite only retrieved passages. "
+    "An earlier answer that starts with [General knowledge, not from the user's "
+    "documents] did not come from the documents: never cite it or present it as a "
+    "document fact."
 )
 
 MAX_ITERATIONS = 5 # to prevent indefinite tool call
@@ -140,7 +145,9 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
 
     # run agent loop until stated limit
     for step in range(1, max_iterations + 1):
+        t0 = time.perf_counter()
         response = llm_with_tools.invoke(messages) # get model's response using conv. history
+        decide_ms = round((time.perf_counter() - t0) * 1000) # model time for this step
         messages.append(response) 
         responses.append(response) # kept for response_meta
 
@@ -148,26 +155,29 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
             # get model's tool calls, or empty list if there are none
 
         if not tool_calls:
-            trace.append({"step": step, "type": "final_answer"}) # record that the final answer was produced
+            trace.append({"step": step, "type": "final_answer", "ms": decide_ms}) # record that the final answer was produced
             result = (rag.clean_answer(_extract_text(response)), rag.docs_citations(all_docs), all_docs, trace)
                 # answer, citations, docs, and execution trace
             return (*result, rag.response_meta(responses)) if with_meta else result
         
         # tool execution: process each tool call
-        for call in tool_calls:
+        for position, call in enumerate(tool_calls):
             name = call.get("name") # tool's name
             args = call.get("args", {}) or {} # tool arguments or empty dictionary
             q = args.get("query", query) # requested or original user query
             k = int(args.get("k") or top_k) # no. of top similar docs to retrieve
 
-            trace.append({"step": step, "type": "tool_call", 
-                            "tool": name, "args": {"query": q, "k": k}})
-                # record tool call and its arguments
+            entry = {"step": step, "type": "tool_call", "tool": name, "args": {"query": q, "k": k},
+                     "decide_ms": decide_ms if position == 0 else None}
+            trace.append(entry) # record tool call and its arguments (timing and results added below)
             
             # handle document-search requests
             if name == "search_documents":
                 k = max(1, min(k, 10)) # limit range 1 through 10
+                t0 = time.perf_counter()
                 docs = rag.retrieve_top_k(q, k) # get matching docs
+                entry["ms"] = round((time.perf_counter() - t0) * 1000)
+                seen_before = len(all_docs)
 
                 # check each retrieved doc
                 numbers = [] # citation number of each doc in this search
@@ -184,6 +194,7 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
                         number[key] = len(all_docs)
                     numbers.append(number[key])
                 
+                entry["results"], entry["new"] = len(docs), len(all_docs) - seen_before
                 result = rag.format_retrieval_context(docs, numbers)
                     # numbered to match all_docs, so [n] means the same passage in
                     # every search and in the citations returned

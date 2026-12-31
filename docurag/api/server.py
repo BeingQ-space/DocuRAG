@@ -19,19 +19,20 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 6 classes, and 14 functions.
+P.S. File contains 3 sections, 11 classes, and 21 functions.
 """
 
 
 import importlib.util
 import os
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
+from urllib.parse import quote
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile  # framework and helpers
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile  # framework and helpers
 from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from pydantic import BaseModel, Field  # request/response validation
 
-from ..core import agent, library, stats
+from ..core import agent, cache, export, library, protect, stats
 from ..core import pipeline as rag
 
 
@@ -43,6 +44,7 @@ class HistoryTurn(BaseModel):
 
     question: str
     answer: str
+    freeform: bool = False # answered in Freeform mode: labeled as such when passed to the model
 
 
 # CLASS 2
@@ -51,8 +53,9 @@ class AskRequest(BaseModel):
 
     question: str = Field(..., min_length=1, description="The question to answer.")
     top_k: int = Field(5, ge=1, le=10, description="Passages to retrieve.")
-    mode: Literal["single_pass", "agentic"] = Field(
-        "single_pass", description="Fixed retrieval, or let the model decide when to search."
+    mode: Literal["single_pass", "agentic", "freeform"] = Field(
+        "single_pass", description="Fixed retrieval, let the model decide when to search, or "
+        "freeform: answer from the model's own knowledge, without your files."
     )
     provider: Optional[str] = Field(
         None,
@@ -91,6 +94,8 @@ class Passage(BaseModel):
     source: str
     page: str
     text: str
+    distance: Optional[float] = None # similarity distance from the question (lower = closer)
+    ocr: bool = False                # read with OCR (a scanned page or an image)
 
 
 # CLASS 5
@@ -102,6 +107,10 @@ class TraceStep(BaseModel):
     tool: Optional[str] = None
     query: Optional[str] = None
     k: Optional[int] = None
+    ms: Optional[int] = None         # how long this search (or the final answer) took
+    decide_ms: Optional[int] = None  # how long the model took to decide on this step
+    results: Optional[int] = None    # passages this search returned
+    new: Optional[int] = None        # of those, passages not seen in earlier searches
 
 
 # CLASS 6
@@ -122,7 +131,49 @@ class AskResponse(BaseModel):
     search_query: Optional[str] = None # single-pass follow-ups: the rewritten search query
     route: Optional[str] = None # single-pass with routing: "chat" (no search) or "search"
     planner_reply: Optional[str] = None # the routing planner's raw reply, for transparency
+    timings: Optional[Dict[str, int]] = None # milliseconds per stage: route, rewrite, retrieve, generate
 
+
+
+# CLASS 7
+class UnlockRequest(BaseModel):
+    """Body for POST /documents/{name}/unlock. The password is used once, never stored."""
+
+    password: str = Field(..., min_length=1)
+
+
+# CLASS 8
+class CacheClearRequest(BaseModel):
+    """Body for POST /cache/clear."""
+
+    items: List[str] = Field(..., min_length=1, description="Caches to clear, by key from GET /cache.")
+
+
+# CLASS 9
+class ProtectRequest(BaseModel):
+    """Body for the protect endpoints. Passwords are used once, never stored or logged."""
+
+    password: str = Field(..., min_length=1, max_length=128)
+    current_password: Optional[str] = Field(None, max_length=128) # needed if the PDF already has one
+
+
+# CLASS 10
+class ExportMessage(BaseModel):
+    """One message of a chat being exported."""
+
+    role: Literal["user", "assistant", "error"]
+    content: str = Field("", max_length=200_000)
+    citations: List[Citation] = []
+    model: Optional[str] = None     # the model that answered, as shown in the chat
+    freeform: bool = False          # answered in Freeform mode
+
+
+# CLASS 11
+class ExportRequest(BaseModel):
+    """Body for POST /export/pdf: the chat as shown on screen."""
+
+    title: str = Field("Chat", max_length=300)
+    messages: List[ExportMessage] = Field(..., min_length=1, max_length=2000)
 
 ########################################################################
 # ___ SECTON 2: HELPERS ___
@@ -144,6 +195,8 @@ def _to_passages(docs):
             source=str(d.metadata.get("source", "unknown")),
             page=str(rag.display_page(d.metadata)),
             text=(d.page_content or "").strip(),
+            distance=d.metadata.get("distance"),
+            ocr=bool(d.metadata.get("ocr")),
         )
         for i, d in enumerate(docs)
     ]
@@ -171,6 +224,10 @@ def _to_trace(trace):
                 tool=t.get("tool"),
                 query=args.get("query"),
                 k=args.get("k"),
+                ms=t.get("ms"),
+                decide_ms=t.get("decide_ms"),
+                results=t.get("results"),
+                new=t.get("new"),
             )
         )
     
@@ -238,7 +295,7 @@ def health():
 
 # FUNCTION 5
 @app.get("/documents")
-def list_documents():
+def list_documents(with_dates: bool = False):
     """
     Lists the PDFs currently available to the index.
 
@@ -247,7 +304,7 @@ def list_documents():
         every known PDF with its index status and chunk count.
     """
     
-    files = library.list_documents()
+    files = library.list_documents(with_dates=with_dates)
     names = [f["name"] for f in files if f["status"] != "missing"]
 
     return {"count": len(names), "documents": names, "files": files}
@@ -257,7 +314,8 @@ def list_documents():
 @app.post("/ask", response_model=AskResponse)
 def ask(req: AskRequest):
     """
-    Answers a question from the indexed documents, with citations.
+    Answers a question from the indexed documents, with citations, or in
+    Freeform mode from the model's own knowledge (no search, no citations).
 
     Args:
         req: The validated request body.
@@ -267,19 +325,23 @@ def ask(req: AskRequest):
         mode) the sequence of decisions the model made.
 
     Raises:
-        HTTPException: 409 if nothing is indexed, 500 if answering fails.
+        HTTPException: 409 if nothing is indexed (Sourced mode), 500 if answering fails.
     """
 
-    if not rag.chroma_collection_is_nonempty():
+    if req.mode != "freeform" and not rag.chroma_collection_is_nonempty():
         raise HTTPException(
             status_code=409,
             detail="No documents are indexed. Add PDFs and ingest before asking.",
         )
     
-    history = [(t.question, t.answer) for t in req.history]
+    history = [(t.question, f"{rag.GENERAL_LABEL} {t.answer}" if t.freeform else t.answer) for t in req.history]
 
     try:
-        if req.mode == "agentic":
+        if req.mode == "freeform":
+            answer, citations, docs, meta = rag.freeform_answer(
+                req.question, _llm_kwargs(req), with_meta=True, history=history)
+            trace = []
+        elif req.mode == "agentic":
             answer, citations, docs, trace, meta = agent.answer_with_agent(
                 req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history
             )
@@ -426,12 +488,12 @@ def upload_documents(files: List[UploadFile] = File(...)):
 
     results, saved = [], []
     for f in files:
-        name = library.safe_pdf_name(f.filename)
+        name = library.safe_document_name(f.filename)
         if name is None:
             results.append({"name": f.filename or "unnamed", "status": "rejected",
-                            "reason": "Only .pdf files are accepted"})
+                            "reason": "Only PDFs and images (PNG, JPG, TIFF, WebP, BMP) are accepted"})
             continue
-        reason = library.save_pdf(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
+        reason = library.save_document(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
         if reason:
             results.append({"name": name, "status": "rejected", "reason": reason})
         else:
@@ -445,8 +507,14 @@ def upload_documents(files: List[UploadFile] = File(...)):
     counts = library.chunk_counts()
     for name in saved:
         n = counts.get(name, 0)
-        results.append({"name": name, "status": "indexed" if n else "failed", "chunks": n,
-                        "reason": None if n else "No text could be read (encrypted, or scanned images only?)"})
+        if n:
+            results.append({"name": name, "status": "indexed", "chunks": n, "reason": None})
+        elif not rag.is_image(name) and library._locked(rag.PDF_PATH / name):
+            results.append({"name": name, "status": "locked", "chunks": 0,
+                            "reason": "Password-protected: unlock it on the Documents page"})
+        else:
+            hint = "" if rag.ocr_available() else " OCR is off or not installed, so scans and images can't be read."
+            results.append({"name": name, "status": "failed", "chunks": 0, "reason": "No text could be read." + hint})
 
     return {"results": results, "chunks_added": added, "files": library.list_documents()}
 
@@ -467,7 +535,7 @@ def delete_document(name: str):
         HTTPException: 400 for an unsafe name, 404 if no such document is known.
     """
 
-    if library.safe_pdf_name(name) != name:
+    if library.safe_document_name(name) != name:
         raise HTTPException(status_code=400, detail="Not a valid PDF name.")
     if name not in {f["name"] for f in library.list_documents()}:
         raise HTTPException(status_code=404, detail="No such document.")
@@ -531,3 +599,146 @@ def search(q: str = Query(..., min_length=1), k: int = Query(5, ge=1, le=20)):
         return {"query": q, "results": library.search_chunks(q, k)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Search failed: {e}")
+
+
+# FUNCTION 15
+@app.post("/documents/{name}/unlock")
+def unlock_document(name: str, req: UnlockRequest):
+    """
+    Indexes a password-protected PDF with its password. The password is used for
+    this one read and never stored; after a full rebuild the file shows as
+    locked again.
+
+    Args:
+        name: The PDF's file name.
+        req: The password.
+
+    Returns:
+        Chunks added and the updated document list.
+
+    Raises:
+        HTTPException: 400 for a wrong password or unreadable file, 404 if no such file.
+    """
+
+    if library.safe_document_name(name) != name or rag.is_image(name):
+        raise HTTPException(status_code=400, detail="Not a PDF name.")
+    try:
+        added = rag.index_locked_document(name, req.password)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="No such document.")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return {"chunks_added": added, "files": library.list_documents()}
+
+
+# FUNCTION 16
+@app.post("/index/rebuild")
+def rebuild_index():
+    """
+    Rebuilds the whole index from the files in the documents folder (for example
+    after OCR settings change). Password-protected PDFs need unlocking again.
+
+    Returns:
+        Chunks added and the updated document list.
+    """
+
+    try:
+        rag.reset_index()
+        added = rag.add_new_pdfs_if_needed()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Rebuild failed: {e}")
+
+    return {"chunks_added": added, "files": library.list_documents()}
+
+
+# FUNCTION 17
+@app.get("/cache")
+def list_cache():
+    """What DocuRAG caches (model files, models in memory, old reports), with sizes."""
+
+    return {"items": cache.list_cache()}
+
+
+# FUNCTION 18
+@app.post("/cache/clear")
+def clear_cache(req: CacheClearRequest):
+    """
+    Clears the chosen caches. Documents, the index, and chats are never touched.
+
+    Raises:
+        HTTPException: 400 for an unknown cache name.
+    """
+
+    try:
+        freed = cache.clear_cache(req.items)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return {"freed": freed, "items": cache.list_cache()}
+
+
+# FUNCTION 19
+@app.post("/documents/{name}/protected-copy")
+def protected_copy(name: str, req: ProtectRequest):
+    """
+    A password-protected copy of a document, as a PDF download. The library is
+    unchanged.
+
+    Raises:
+        HTTPException: 400 for a bad or wrong password, 404 if no such file.
+    """
+
+    try:
+        filename, data = protect.protected_copy(name, req.password, req.current_password)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="No such document.")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return Response(content=data, media_type="application/pdf",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
+
+
+# FUNCTION 20
+@app.post("/documents/{name}/protect")
+def protect_document(name: str, req: ProtectRequest):
+    """
+    Password-protects the stored file itself. What was indexed stays searchable;
+    after a full rebuild the file needs unlocking. An image becomes "<name>.pdf".
+
+    Raises:
+        HTTPException: 400 for a bad or wrong password, 404 if no such file,
+            409 if an image's new PDF name is taken.
+    """
+
+    try:
+        new = protect.protect_in_place(name, req.password, req.current_password)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="No such document.")
+    except FileExistsError as e:
+        raise HTTPException(status_code=409, detail=f"A file named {e} already exists.")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return {"name": new, "files": library.list_documents()}
+
+
+# FUNCTION 21
+@app.post("/export/pdf")
+def export_pdf(req: ExportRequest):
+    """
+    The chat as a PDF download: questions, answers with their sources, and the
+    model behind each answer. No dates in the pages or the file's metadata.
+
+    Raises:
+        HTTPException: 500 if the PDF can't be made.
+    """
+
+    try:
+        data = export.chat_pdf(req.title, [m.model_dump() for m in req.messages])
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Couldn't make the PDF: {e}")
+
+    return Response(content=data, media_type="application/pdf",
+                    headers={"Content-Disposition": "attachment; filename=\"docurag-chat.pdf\""})

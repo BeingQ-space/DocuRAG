@@ -24,27 +24,34 @@ Language models don't know what's in your private documents, and when they don't
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/media/app-terminal.png" alt="Terminal view: the conversation as a command-line log with model, tokens, and timing under each answer"><br><sub><b>Terminal.</b> The same chat as a command-line log, with citation checks and the model, tokens, and timing of every answer.</sub></td>
-    <td width="50%"><img src="docs/media/app-documents.png" alt="Documents page with upload area and index status per PDF"><br><sub><b>Documents.</b> Drop in PDFs and see what's indexed, changed, or missing.</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark-terminal.png"><img src="docs/media/app-light-terminal.png" alt="Terminal view: the conversation as a command-line log with model, tokens, and timing under each answer"></picture><br><sub><b>Terminal.</b> The same chat as a command-line log, with the model, tokens, and timing of every answer.</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark-documents.png"><img src="docs/media/app-light-documents.png" alt="Documents page with the upload area and the library: PDFs and images, OCR and Protected badges, and index status"></picture><br><sub><b>Documents.</b> Drop in PDFs and images, and see what's indexed, read with OCR, or password-protected.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/media/app-database.png" alt="Database page testing retrieval with ranked passages and distances"><br><sub><b>Database.</b> Browse every chunk, or test what retrieval finds for any question.</sub></td>
-    <td width="50%"><img src="docs/media/app-insights.png" alt="Insights dashboard with system, model, index, and usage cards"><br><sub><b>Insights.</b> CPU, memory, disk, GPU share of local models, and your usage per model (sample data).</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark-database.png"><img src="docs/media/app-light-database.png" alt="Database page: chunks per document, and stored passages with their source and page"></picture><br><sub><b>Database.</b> Browse every chunk by document, or test what retrieval finds for any question.</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark-insights.png"><img src="docs/media/app-light-insights.png" alt="Insights dashboard: document index, usage per model, library chart, and answer health"></picture><br><sub><b>Insights.</b> Your index, usage per model, library, and answer health, refreshed live.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/app-dark-documents-protect.png"><img src="docs/media/app-light-documents-protect.png" alt="Protecting a file from the library: download an encrypted copy, or protect the stored file itself" width="70%"></picture><br><sub><b>Protect.</b> Password-protect any file: download an encrypted copy, or protect the stored file. The password is never stored.</sub></td>
   </tr>
 </table>
 
 ## Features
-- **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages, so any claim can be checked against its source.
+- **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages. Click any marker or source chip to open that passage, highlighted, even for earlier answers.
 - **A citation check on every answer.** Claims whose cited passage shares few of their key words are flagged, and so are factual statements with no citation at all.
 - **Small talk stays small.** A quick routing step answers greetings and questions about DocuRAG itself without searching your documents. Small local models get a constrained output format so they route reliably too.
 - **Two ways to answer.** Single-pass retrieves a fixed number of passages. Agentic mode lets the model decide whether, what, and how often to search, with every step in a trace.
+- **Sourced or Freeform, per chat.** Sourced answers come only from your files, with citations. Switch a chat to Freeform to ask the model directly, from its own knowledge; Freeform answers are clearly labeled, never cited, and never passed off as coming from your files.
 - **Conversations with memory.** Follow-up questions understand earlier turns. Edit a question or retry an answer to get a new version (arrows flip between them), and search across all chats.
-- **Bring your own PDFs.** Upload or drag and drop. A SHA-256 manifest skips unchanged files, and re-indexing a changed file replaces its old passages instead of duplicating them.
+- **Bring your own files.** Upload or drag and drop PDFs and images (PNG, JPG, TIFF, WebP, BMP). Scanned pages and images are read with OCR that runs entirely offline, two-column pages in reading order. Copy-protected PDFs open normally; password-protected ones unlock with their password, which is used once and never stored. Password-protect any file yourself: download an encrypted copy, or protect the stored file (images become PDFs). A SHA-256 manifest skips unchanged files, and re-indexing a changed file replaces its old passages instead of duplicating them. Filter and sort your library by type, status, OCR, protection, size, or date.
 - **Look inside the index.** Browse stored chunks and test retrieval with distance scores.
+- **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
 - **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer.
 - **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored.
-- **Extras.** Back up and restore chats in Settings, timestamps on hover, a message box that grows as you type, a terminal view, copy or download chats as Markdown or text, light and dark themes, a stop button, a REST API with interactive docs, and the original Gradio interface.
+- **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse.
+- **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default, in your choice of time zone and format), an activity chart (off by default), system details, message times, and document names in charts. A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
+- **Extras.** Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
 
 ## How it works
 
@@ -52,7 +59,7 @@ Language models don't know what's in your private documents, and when they don't
   <img src="docs/media/pipeline.svg" alt="Adding documents: fingerprint, chunk, embed, store. Answering: route, retrieve, answer with citations, check" width="900">
 </p>
 
-Every answer can be traced back through this flow: the right panel in the app shows the search query, the retrieved passages, and (in agentic mode) each decision the model made.
+Every answer can be traced back through this flow: the Trace panel shows each stage as a timeline, with how long it took, the search query, and the retrieved passages with their distances (in agentic mode, every search the model chose to run).
 
 ## Architecture
 
@@ -125,7 +132,17 @@ uv run uvicorn docurag.api:app --reload --port 8000
 # terminal 2: the web app
 cd frontend && npm ci && npm run dev
 ```
-Open **http://localhost:3000** (use `localhost`, not `127.0.0.1`: the API only accepts requests from that origin). Add PDFs on the Documents page, or put them in `pdf_db/` and click **Index now**.
+Open **http://localhost:3000** (use `localhost`, not `127.0.0.1`: the API only accepts requests from that origin). Add PDFs or images on the Documents page, or put them in `pdf_db/` and click **Index now**.
+
+### Run without developer tools
+
+For everyday use or clean screenshots, with no Next.js development badge or error overlay:
+
+```zsh
+./scripts/serve.sh
+```
+
+It builds the web app for production, starts the API without auto-reload, and serves both at **http://localhost:3000**. Ctrl+C stops everything. Run it again after changing frontend code, since the build doesn't update itself.
 
 ### Other ways to run it
 | | Command | Opens |
@@ -137,7 +154,6 @@ Open **http://localhost:3000** (use `localhost`, not `127.0.0.1`: the API only a
 
 With Docker running, the web app from `npm run dev` works against it as usual.
 
-If a PDF fails with an AES encryption error, add crypto support: `uv add "pypdf[crypto]"`.
 
 ## Configuration
 Everything is optional except a model: either an API key or Ollama.
@@ -152,6 +168,7 @@ Everything is optional except a model: either an API key or Ollama.
 | `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
 | `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2` |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `CHUNK_HEADERS` | How PDFs are split: `lines` or `sentences`, characters per chunk, overlap, and `1` to start each chunk with its document and page. Defaults: `sentences`, 500, 50, off (the best setting in the chunking sweep). Changing them rebuilds the index automatically. |
+| `OCR`, `OCR_MIN_CHARS` | `auto` (default) reads images, and PDF pages with fewer than `OCR_MIN_CHARS` (40) characters of text, with offline OCR; `off` skips them. Rebuild the index after changing. |
 | `DEMO_MODE=1` | Gradio UI seeds and indexes the PDFs in `demo_docs/` |
 | `GRADIO_HOST`, `GRADIO_PORT` | Where the Gradio UI listens |
 | `NEXT_PUBLIC_API_URL` | Web app only: API address, default `http://localhost:8000` |
@@ -165,15 +182,22 @@ Interactive docs at **http://localhost:8000/docs** while the API runs.
 |---|---|---|
 | `GET` | `/health` | Up, and whether anything is indexed |
 | `GET` | `/models` | Providers and models available right now |
-| `POST` | `/ask` | Answer a question (single-pass or agentic, with memory and routing) |
-| `GET` | `/documents` | Every PDF with its index status |
-| `POST` | `/documents` | Upload PDFs and index them |
-| `DELETE` | `/documents/{name}` | Remove a PDF, its passages, and its manifest entry |
+| `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge) |
+| `GET` | `/documents` | Every file with its index status (`?with_dates=true` adds added, indexed, and modified times) |
+| `POST` | `/documents` | Upload PDFs or images and index them |
+| `POST` | `/documents/{name}/unlock` | Index a password-protected PDF (the password isn't stored) |
+| `POST` | `/documents/{name}/protected-copy` | Download a password-protected PDF copy of a file |
+| `POST` | `/documents/{name}/protect` | Password-protect the stored file itself (an image becomes a PDF) |
+| `DELETE` | `/documents/{name}` | Remove a file, its passages, and its manifest entry |
+| `POST` | `/index/rebuild` | Re-read every file and rebuild the index |
 | `POST` | `/ingest` | Index new or changed PDFs in `pdf_db/` |
 | `GET` | `/database` | Collection summary |
 | `GET` | `/chunks` | Browse stored passages, filtered by document or text |
 | `GET` | `/search` | Test retrieval: ranked passages with distances |
 | `GET` | `/stats` | System, model, and index statistics |
+| `GET` | `/cache` | What DocuRAG caches (model files, models in memory, old reports), with sizes |
+| `POST` | `/cache/clear` | Clear the chosen caches |
+| `POST` | `/export/pdf` | A chat as a PDF (selectable text, no dates) |
 
 ## Project structure
 ```
@@ -190,6 +214,7 @@ DocuRAG/
 │   └── gradio_ui/
 │       └── interface.py        the original Gradio interface
 ├── frontend/                   Next.js web app
+├── scripts/serve.sh          runs everything without developer tools
 │   └── src/
 │       ├── app/                pages: chat, documents, database, insights, settings
 │       └── components/         UI, chat state, citation check, API helpers
@@ -221,7 +246,7 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 <table>
   <tr>
     <td><b>Engine</b></td>
-    <td><img alt="Python" src="https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white"> <img alt="LangChain" src="https://img.shields.io/badge/LangChain-1C3C3C?style=flat-square&logo=langchain&logoColor=white"> <img alt="ChromaDB" src="https://img.shields.io/badge/ChromaDB-4C8760?style=flat-square"> <img alt="ONNX" src="https://img.shields.io/badge/ONNX-005CED?style=flat-square&logo=onnx&logoColor=white"> <img alt="pypdf" src="https://img.shields.io/badge/pypdf-4C8760?style=flat-square"></td>
+    <td><img alt="Python" src="https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white"> <img alt="LangChain" src="https://img.shields.io/badge/LangChain-1C3C3C?style=flat-square&logo=langchain&logoColor=white"> <img alt="ChromaDB" src="https://img.shields.io/badge/ChromaDB-4C8760?style=flat-square"> <img alt="RapidOCR" src="https://img.shields.io/badge/RapidOCR-4C8760?style=flat-square"> <img alt="ONNX" src="https://img.shields.io/badge/ONNX-005CED?style=flat-square&logo=onnx&logoColor=white"> <img alt="pypdf" src="https://img.shields.io/badge/pypdf-4C8760?style=flat-square"></td>
   </tr>
   <tr>
     <td><b>Interfaces</b></td>
@@ -246,14 +271,16 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 - **Stop is client-side.** It cancels the request in the browser, but the server finishes generating that answer in the background.
 - **Uploads index inside the request.** Large PDFs can take a while, with no progress bar.
 - **Docker covers the API and Gradio, not the web app,** and using an Ollama server on the host from inside a container needs network setup that hasn't been tested yet.
-- **PDF-only, text-only.** Other formats (DOCX, HTML, plain text) aren't ingested, and scanned image-only PDFs aren't read (no OCR).
+- **PDFs and images only.** Other formats (DOCX, HTML, plain text) aren't ingested. OCR reads printed text well but can stumble on handwriting, poor scans, and complex tables, and it's slow on large scanned documents.
+- **Password-protected PDFs need their password again after a rebuild,** because the password is never stored.
+- **Protecting a stored file protects the file, not the index.** Text that was already indexed stays searchable and unencrypted in the index, and DocuRAG keeps no unprotected copy of the file, so keep your own original if you might forget the password.
 
 ## Disclaimer
 DocuRAG is a personal project built for learning and experimentation, and it still has a long way to go. It isn't intended for professional, clinical, legal, financial, or other high-stakes use.
 
-- **Answers can be wrong, even when they cite a source.** Citations and the citation check help you verify claims; they don't guarantee them. Check anything important against the original document.
+- **Answers can be wrong, even when they cite a source.** Citations and the citation check help you verify claims; they don't guarantee them. Check anything important against the original document. Freeform answers come from the model alone and can't be checked against a source at all.
 - **Nothing here is professional advice.** The sample documents cover health, privacy law, taxes, and estate planning, but DocuRAG's answers are not medical, legal, tax, or financial advice.
-- **Cloud models see what you send.** With a local model, nothing leaves your machine. With a cloud provider, your question and the retrieved passages go to that provider under its terms.
+- **Cloud models see what you send.** With a local model, nothing leaves your machine. With a cloud provider, your question and the retrieved passages go to that provider under its terms; in Freeform mode, your question and the conversation so far, without passages from your files.
 - **No warranty.** The software is provided "as is", as stated in the license below.
 
 ## License

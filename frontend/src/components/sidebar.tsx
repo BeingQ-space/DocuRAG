@@ -31,7 +31,7 @@ function Hit({ hit, onOpen }: { hit: SearchHit; onOpen: () => void }) {
       className="w-full rounded-lg px-3 py-2 text-left transition-colors duration-200 hover:bg-accent/10"
     >
       <span className="block truncate text-xs text-muted-foreground">
-        {hit.chatTitle} · {hit.role === "question" ? "You" : "Answer"}
+        {hit.chatTitle}, {hit.role === "question" ? "your question" : "an answer"}
       </span>
       <span className="mt-0.5 block text-sm">
         {snippet.slice(0, matchAt)}
@@ -79,7 +79,7 @@ function ModelMenu({ onClose, className }: { onClose: () => void; className: str
           <div key={p.provider} role="group" aria-label={PROVIDER_LABEL[p.provider] ?? p.provider}
             className={i > 0 ? "mt-1.5 border-t border-muted-foreground/20 pt-1.5" : ""}
           >
-            <p className="flex flex-wrap items-baseline justify-between gap-x-2 px-2 pb-1 pt-1 text-[0.68rem] font-bold uppercase tracking-wider text-muted-foreground">
+            <p className="flex flex-wrap items-baseline justify-between gap-x-2 px-2 pb-1 pt-1 text-xs font-semibold text-muted-foreground">
               <span>{PROVIDER_LABEL[p.provider] ?? p.provider}</span>
               {!p.available && p.note && (
                 <span className="font-medium normal-case tracking-normal text-amber-600 dark:text-amber-400">{p.note}</span>
@@ -280,7 +280,7 @@ export function Sidebar() {
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && closeSearch()}
               placeholder="Search all chats..."
-              className="glass w-full rounded-lg px-3 py-2 text-sm outline-none"
+              className="glass w-full rounded-lg px-3 py-2 text-sm"
             />
           </div>
         )}
@@ -360,7 +360,7 @@ export function Sidebar() {
                 : "Couldn't save chats: browser storage is full. Delete some chats."}
             </p>
           )}
-          <h2 className="mb-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">Model</h2>
+          <h2 className="mb-2 text-sm font-semibold text-muted-foreground">Model</h2>
           <ModelPicker />
         </div>
       </div>

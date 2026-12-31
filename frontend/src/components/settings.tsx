@@ -1,28 +1,238 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { scrollWithin } from "./scroll";
+import { useTheme } from "next-themes";
+import pkg from "../../package.json";
 import { API_URL, useChat } from "./chat-context";
 import { formatBytes, usageStats } from "./insights";
+import { Panel, Segmented, SwitchRow } from "./ui-controls";
+import { Icon } from "./icons";
+import { formatWhen, timeZones } from "./dates";
+
 
 const STORAGE_LIMIT = 5 * 1024 * 1024; // what browsers typically allow per site
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="glass rounded-2xl p-5">
-      <h3 className="text-sm font-bold">{title}</h3>
-      <div className="mt-4 flex flex-col gap-4">{children}</div>
-    </section>
-  );
-}
 
 const button =
   "rounded-lg border border-accent/30 bg-accent/10 px-3.5 py-2 text-sm font-semibold text-accent transition active:scale-95 disabled:opacity-50";
 
+// Index facts from GET /stats, for the Documents & index section.
+type IndexInfo = {
+  pdfs_in_folder: number;
+  chunks: number;
+  embedding_model: string;
+  embedding_backend: string;
+  chunk_size: number;
+  chunk_overlap: number;
+  chunk_strategy?: string;
+  chunk_headers?: boolean;
+  ocr_available?: boolean;
+  ocr_mode?: string;
+};
+
+const SHORTCUTS: [string[], string][] = [
+  [["Enter"], "Send your message"],
+  [["Shift", "Enter"], "New line in the message box"],
+  [["Esc"], "Stop the answer being written"],
+  [["Enter"], "Save an edited question and ask it again"],
+  [["Esc"], "Cancel editing a question"],
+  [["Esc"], "Close chat search or the model menu"],
+];
+
+function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-sm text-muted-foreground">{label}</span>
+      {children}
+      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+    </div>
+  );
+}
+
+const noop = () => () => {};
+
+type CacheItem = { key: string; label: string; detail: string; bytes: number | null; count: number; note: string };
+
+const SECTIONS: [string, string, string][] = [
+  ["appearance", "Appearance", "palette"],
+  ["answers", "Answers", "answers"],
+  ["privacy", "Privacy", "shield"],
+  ["documents", "Documents & index", "folder"],
+  ["storage", "Storage & cache", "drive"],
+  ["shortcuts", "Keyboard shortcuts", "keyboard"],
+  ["chats", "Your chats", "chats"],
+  ["about", "About", "info"],
+];
+
+// Fixed example for the date-format preview (not a real event).
+const EXAMPLE_AT = "2026-03-14T15:09:00Z";
+const EXAMPLE_NOW = Date.parse("2026-03-17T15:09:00Z");
+
+// Top-right menu: jump to any section, opening it first if it's collapsed.
+function JumpMenu() {
+  const { prefs, setPref } = useChat();
+  const [open, setOpen] = useState(false);
+
+  function jump(id: string) {
+    setOpen(false);
+    if (prefs.collapsedSections.includes(id)) {
+      setPref("collapsedSections", prefs.collapsedSections.filter((x) => x !== id));
+    }
+    const reduce =
+      document.documentElement.dataset.motion === "reduce" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => scrollWithin(document.getElementById(`section-${id}`), "start", !reduce));
+  }
+
+  return (
+    <div className="relative" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        title="Jump to a section"
+        className="glass flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition active:scale-95"
+      >
+        <Icon name="list" />
+        Sections
+      </button>
+      {open && (
+        <>
+          <button type="button" aria-label="Close menu" tabIndex={-1} className="fixed inset-0 z-10 cursor-default" onClick={() => setOpen(false)} />
+          <div role="menu" aria-label="Settings sections" className="glass-menu absolute right-0 z-20 mt-2 w-60 rounded-xl p-1">
+            {SECTIONS.map(([id, label, icon]) => (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                onClick={() => jump(id)}
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-semibold transition-colors hover:bg-accent/10"
+              >
+                <span className="text-accent">
+                  <Icon name={icon} />
+                </span>
+                {label}
+                {prefs.collapsedSections.includes(id) && <span className="ml-auto text-xs font-normal text-muted-foreground">collapsed</span>}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function Settings() {
-  const { conversations, activeId, importChats, clearChats } = useChat();
+  const { conversations, activeId, importChats, clearChats, prefs, setPref, view, setView, renderMarkdown, setRenderMarkdown } =
+    useChat();
+  const { theme, setTheme } = useTheme();
+  const mounted = useSyncExternalStore(noop, () => true, () => false); // theme is only known in the browser
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [index, setIndex] = useState<IndexInfo | null>(null);
+  const [api, setApi] = useState<"checking" | "ok" | "down">("checking");
+  const [indexBusy, setIndexBusy] = useState<string | null>(null);
+  const [indexNote, setIndexNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const [confirmRebuild, setConfirmRebuild] = useState(false);
+  const [cacheItems, setCacheItems] = useState<CacheItem[] | null>(null);
+  const [cachePick, setCachePick] = useState<string[]>([]);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheNote, setCacheNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const [confirmCache, setConfirmCache] = useState(false);
+  const zones = useMemo(() => timeZones(), []);
+
+  async function loadCache() {
+    try {
+      const res = await fetch(`${API_URL}/cache`);
+      if (!res.ok) throw new Error(String(res.status));
+      setCacheItems((await res.json()).items);
+    } catch {
+      setCacheItems(null);
+    }
+  }
+
+  async function clearCache() {
+    if (!confirmCache) {
+      setConfirmCache(true);
+      setTimeout(() => setConfirmCache(false), 3000);
+      return;
+    }
+    setConfirmCache(false);
+    setCacheBusy(true);
+    setCacheNote(null);
+    try {
+      const res = await fetch(`${API_URL}/cache/clear`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: cachePick }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${res.status}).`);
+      const freed = Object.values(data.freed as Record<string, number | null>).reduce<number>((a, b) => a + (b ?? 0), 0);
+      setCacheItems(data.items);
+      setCachePick([]);
+      setCacheNote({ text: freed ? `Cleared, freeing ${formatBytes(freed)}.` : "Cleared." });
+    } catch (e) {
+      setCacheNote({ text: e instanceof Error ? e.message : String(e), error: true });
+    } finally {
+      setCacheBusy(false);
+    }
+  }
+
+  async function loadIndex() {
+    try {
+      const res = await fetch(`${API_URL}/stats`);
+      if (!res.ok) throw new Error(String(res.status));
+      const data = await res.json();
+      setIndex(data.index && !("error" in data.index) ? data.index : null);
+      setApi("ok");
+    } catch {
+      setApi("down");
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_URL}/stats`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((data) => {
+        if (cancelled) return;
+        setIndex(data.index && !("error" in data.index) ? data.index : null);
+        setApi("ok");
+      })
+      .catch(() => !cancelled && setApi("down"));
+    fetch(`${API_URL}/cache`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((data) => !cancelled && setCacheItems(data.items))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function indexAction(kind: "ingest" | "rebuild") {
+    if (kind === "rebuild" && !confirmRebuild) {
+      setConfirmRebuild(true);
+      setTimeout(() => setConfirmRebuild(false), 3000);
+      return;
+    }
+    setConfirmRebuild(false);
+    setIndexBusy(kind === "rebuild" ? "Rebuilding the index from your files... large or scanned files take a while" : "Indexing new and changed files...");
+    setIndexNote(null);
+    try {
+      const res = await fetch(`${API_URL}/${kind === "rebuild" ? "index/rebuild" : "ingest"}`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${res.status}).`);
+      const added = data.chunks_added ?? 0;
+      setIndexNote({ text: kind === "rebuild" ? `Rebuilt: ${added.toLocaleString()} chunks.` : added ? `Added ${added.toLocaleString()} chunks.` : "Everything was already indexed." });
+      await loadIndex();
+    } catch (e) {
+      setIndexNote({ text: e instanceof Error ? e.message : String(e), error: true });
+    } finally {
+      setIndexBusy(null);
+    }
+  }
 
   const usage = usageStats(conversations);
   const backup = JSON.stringify({ v: 1, conversations, activeId });
@@ -58,12 +268,316 @@ export function Settings() {
     setNote({ text: "All chats deleted." });
   }
 
+  const chunking = index
+    ? `${index.chunk_strategy === "sentences" ? "By sentence" : "By line"}, ${index.chunk_size} characters, ${index.chunk_overlap} overlap${index.chunk_headers ? ", with headers" : ""}`
+    : "...";
+  const ocr = !index
+    ? "..."
+    : index.ocr_mode === "off"
+      ? "Off (scanned pages and images are skipped)"
+      : index.ocr_available
+        ? "On: scanned pages and images are read with offline OCR"
+        : "Not installed (run uv sync)";
+
   return (
     <main className="min-h-0 flex-1 overflow-y-auto p-6">
       <div className="mx-auto flex max-w-3xl flex-col gap-6">
-        <h2 className="text-xl font-bold">Settings</h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xl font-bold">Settings</h2>
+          <JumpMenu />
+        </div>
 
-        <Section title="Your chats">
+        <Panel id="appearance" title="Appearance" icon="palette" subtitle="Theme, view, text size, and motion">
+          <Row label="Theme">
+            {mounted ? (
+              <Segmented
+                label="Theme"
+                value={(theme ?? "dark") as "light" | "dark" | "system"}
+                options={[
+                  { value: "light", label: "Light" },
+                  { value: "dark", label: "Dark" },
+                  { value: "system", label: "Match system" },
+                ]}
+                onChange={setTheme}
+              />
+            ) : (
+              <span className="h-9" />
+            )}
+          </Row>
+          <Row label="View" hint="Terminal shows the same conversation as a command-line log.">
+            <Segmented
+              label="View"
+              value={view}
+              options={[
+                { value: "chat", label: "Chat" },
+                { value: "terminal", label: "Terminal" },
+              ]}
+              onChange={setView}
+            />
+          </Row>
+          <Row label="Answer formatting">
+            <Segmented
+              label="Answer formatting"
+              value={renderMarkdown ? "markdown" : "plain"}
+              options={[
+                { value: "markdown", label: "Markdown" },
+                { value: "plain", label: "Plain text" },
+              ]}
+              onChange={(v) => setRenderMarkdown(v === "markdown")}
+            />
+          </Row>
+          <Row label="Text size">
+            <Segmented
+              label="Text size"
+              value={prefs.textSize}
+              options={[
+                { value: "small", label: "Small" },
+                { value: "default", label: "Default" },
+                { value: "large", label: "Large" },
+              ]}
+              onChange={(v) => setPref("textSize", v)}
+            />
+          </Row>
+          <Row label="Motion" hint="Reduce turns off animations, even when your system allows them.">
+            <Segmented
+              label="Motion"
+              value={prefs.motion}
+              options={[
+                { value: "system", label: "Match system" },
+                { value: "reduce", label: "Reduce" },
+              ]}
+              onChange={(v) => setPref("motion", v)}
+            />
+          </Row>
+          <SwitchRow
+            label="Answer details"
+            checked={prefs.showDetails}
+            onChange={(v) => setPref("showDetails", v)}
+            hint="Tokens and timing under each answer. The model name always shows."
+          />
+        </Panel>
+
+        <Panel id="answers" title="Answers" icon="answers" subtitle="New chats, memory, and notes under answers">
+          <Row label="New chats start in" hint="Sourced answers come only from your files, with citations; Freeform uses the model's own knowledge.">
+            <Segmented
+              label="New chats start in"
+              value={prefs.newChatFreeform ? "freeform" : "sourced"}
+              options={[
+                { value: "sourced", label: "Sourced" },
+                { value: "freeform", label: "Freeform" },
+              ]}
+              onChange={(v) => setPref("newChatFreeform", v === "freeform")}
+            />
+          </Row>
+          <Row label={`Memory length: the last ${prefs.memoryTurns} turn${prefs.memoryTurns === 1 ? "" : "s"}`} hint="How many earlier question-and-answer pairs are sent with a follow-up, when memory is on. More context, more tokens.">
+            <input
+              type="range"
+              min={1}
+              max={10}
+              value={prefs.memoryTurns}
+              onChange={(e) => setPref("memoryTurns", Number(e.target.value))}
+              aria-label="Memory length"
+              className="w-full max-w-sm accent-accent"
+            />
+          </Row>
+          <SwitchRow
+            label="Citation-check notes"
+            checked={prefs.showCitationNotes}
+            onChange={(v) => setPref("showCitationNotes", v)}
+            hint="Warns when a cited passage shares few words with the sentence citing it. Copied chats always include the notes."
+          />
+          <SwitchRow
+            label="Uncited-statement notes"
+            checked={prefs.showUncitedNotes}
+            onChange={(v) => setPref("showUncitedNotes", v)}
+            hint="Lists factual statements in an answer that carry no citation."
+          />
+        </Panel>
+
+        <Panel id="privacy" title="Privacy" icon="shield" subtitle="File dates, activity, system details, and names in charts">
+          <SwitchRow
+            label="File dates"
+            checked={prefs.showFileDates}
+            onChange={(v) => setPref("showFileDates", v)}
+            hint="When each file was added, last indexed, and last modified, on the Documents page."
+          />
+          {prefs.showFileDates && (
+            <div className="flex flex-col gap-4 rounded-xl border border-muted-foreground/15 p-4">
+              <Row label="Time zone">
+                <select
+                  value={prefs.timeZone}
+                  onChange={(e) => setPref("timeZone", e.target.value)}
+                  aria-label="Time zone"
+                  className="well w-full max-w-sm rounded-lg px-3 py-2 text-sm"
+                >
+                  <option value="local">This browser&apos;s time zone</option>
+                  {zones.map((z) => (
+                    <option key={z} value={z}>
+                      {z.replaceAll("_", " ")}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <Row label="Format" hint={`Example: ${formatWhen(EXAMPLE_AT, prefs, EXAMPLE_NOW)}`}>
+                <Segmented
+                  label="Date format"
+                  value={prefs.dateFormat}
+                  options={[
+                    { value: "relative", label: "Relative" },
+                    { value: "date", label: "Date" },
+                    { value: "datetime", label: "Date and time" },
+                    { value: "iso", label: "ISO 8601" },
+                  ]}
+                  onChange={(v) => setPref("dateFormat", v)}
+                />
+              </Row>
+            </div>
+          )}
+          <SwitchRow
+            label="Activity over time"
+            checked={prefs.showActivity}
+            onChange={(v) => setPref("showActivity", v)}
+            hint="A questions-per-day chart on Insights. It reveals when you use DocuRAG."
+          />
+          <SwitchRow
+            label="System details"
+            checked={prefs.showSystemDetails}
+            onChange={(v) => setPref("showSystemDetails", v)}
+            hint="Platform, Python version, and hardware details on Insights."
+          />
+          <SwitchRow
+            label="Message times"
+            checked={prefs.showMessageTimes}
+            onChange={(v) => setPref("showMessageTimes", v)}
+            hint="How long ago each message was sent, shown on hover."
+          />
+          <SwitchRow
+            label="Document names in charts"
+            checked={prefs.showDocNames}
+            onChange={(v) => setPref("showDocNames", v)}
+            hint="Off shows Document 1, 2, and so on in Insights charts, handy for screenshots."
+          />
+        </Panel>
+
+        <Panel id="documents" title="Documents & index" icon="folder" subtitle="Index status, chunking, OCR, and rebuilding">
+          <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+            <dt className="text-muted-foreground">Files</dt>
+            <dd className="font-semibold">{index ? `${index.pdfs_in_folder} in your library, ${index.chunks.toLocaleString()} chunks searchable` : "..."}</dd>
+            <dt className="text-muted-foreground">Chunking</dt>
+            <dd className="font-semibold">{chunking}</dd>
+            <dt className="text-muted-foreground">Embeddings</dt>
+            <dd className="break-words font-semibold">{index ? `${index.embedding_model} (${index.embedding_backend})` : "..."}</dd>
+            <dt className="text-muted-foreground">OCR</dt>
+            <dd className="font-semibold">{ocr}</dd>
+          </dl>
+          <p className="text-xs text-muted-foreground">
+            Chunking and OCR are set in the .env file; changing chunking rebuilds the index automatically. Rebuild after changing OCR.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!!indexBusy || api !== "ok"} onClick={() => void indexAction("ingest")} className={button}>
+              Index new files
+            </button>
+            <button
+              type="button"
+              disabled={!!indexBusy || api !== "ok"}
+              onClick={() => void indexAction("rebuild")}
+              className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition active:scale-95 disabled:opacity-50 ${
+                confirmRebuild ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {confirmRebuild ? "Click again to re-read every file" : "Rebuild index"}
+            </button>
+          </div>
+          {(indexBusy || indexNote) && (
+            <p role="status" className={`text-sm ${indexNote?.error ? "text-red-500" : "text-muted-foreground"} ${indexBusy ? "animate-pulse motion-reduce:animate-none" : ""}`}>
+              {indexBusy ?? indexNote?.text}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">Password-protected PDFs need unlocking again after a rebuild.</p>
+        </Panel>
+
+        <Panel id="storage" title="Storage & cache" icon="drive" subtitle="Cached models and reports, and clearing them">
+          <p className="text-xs text-muted-foreground">Your files, index, and chats are never included.</p>
+          {cacheItems === null ? (
+            <p className="text-sm text-muted-foreground">{api === "down" ? "The API isn't reachable." : "Checking..."}</p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {cacheItems.map((it) => {
+                const empty = it.count === 0;
+                return (
+                  <li key={it.key} className="flex items-start gap-3 rounded-xl border border-muted-foreground/15 p-3">
+                    <input
+                      id={`cache-${it.key}`}
+                      type="checkbox"
+                      disabled={empty || cacheBusy}
+                      checked={cachePick.includes(it.key)}
+                      onChange={(e) =>
+                        setCachePick((p) => (e.target.checked ? [...p, it.key] : p.filter((k) => k !== it.key)))
+                      }
+                      className="mt-1 h-4 w-4 accent-accent"
+                    />
+                    <label htmlFor={`cache-${it.key}`} className="min-w-0 flex-1 text-sm">
+                      <span className="flex items-baseline justify-between gap-3">
+                        <span className="font-semibold">{it.label}</span>
+                        <span className="flex-shrink-0 tabular-nums text-muted-foreground">
+                          {empty ? "empty" : it.bytes !== null ? formatBytes(it.bytes) : `${it.count} loaded`}
+                        </span>
+                      </span>
+                      {!empty && (
+                        <span className="block truncate text-xs text-muted-foreground" title={it.detail}>
+                          {it.detail}
+                        </span>
+                      )}
+                      <span className="block text-xs text-muted-foreground">{it.note}</span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={cacheBusy || cachePick.length === 0}
+              onClick={() => void clearCache()}
+              className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition active:scale-95 disabled:opacity-50 ${
+                confirmCache ? "bg-red-500/15 text-red-500" : "border border-accent/30 bg-accent/10 text-accent"
+              }`}
+            >
+              {confirmCache ? `Click again to clear ${cachePick.length}` : "Clear selected"}
+            </button>
+            <button type="button" disabled={cacheBusy} onClick={() => void loadCache()} className="rounded-lg px-3.5 py-2 text-sm font-semibold text-muted-foreground hover:text-foreground disabled:opacity-50">
+              Refresh
+            </button>
+          </div>
+          {cacheNote && (
+            <p role="status" className={`text-sm ${cacheNote.error ? "text-red-500" : "text-muted-foreground"}`}>
+              {cacheNote.text}
+            </p>
+          )}
+        </Panel>
+
+        <Panel id="shortcuts" title="Keyboard shortcuts" icon="keyboard" subtitle="Keys for sending, stopping, and editing">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+            {SHORTCUTS.map(([keys, what]) => (
+              <div key={what} className="contents">
+                <dt className="flex items-center gap-1">
+                  {keys.map((k, i) => (
+                    <span key={k} className="flex items-center gap-1">
+                      {i > 0 && <span className="text-xs text-muted-foreground">+</span>}
+                      <kbd className="rounded-md border border-muted-foreground/30 bg-muted-foreground/10 px-1.5 py-0.5 font-sans text-xs font-semibold">
+                        {k}
+                      </kbd>
+                    </span>
+                  ))}
+                </dt>
+                <dd className="text-muted-foreground">{what}</dd>
+              </div>
+            ))}
+          </dl>
+        </Panel>
+
+        <Panel id="chats" title="Your chats" icon="chats" subtitle="Back up, restore, or delete the chats in this browser">
           <p className="text-sm text-muted-foreground">
             Chats are saved in this browser only. Export a backup to keep them safe or move them to another browser.
           </p>
@@ -125,14 +639,20 @@ export function Settings() {
               {note.text}
             </p>
           )}
-        </Section>
+        </Panel>
 
-        <Section title="About">
-          <dl className="flex flex-col gap-2 text-sm">
-            <div className="flex justify-between gap-4">
-              <dt className="text-muted-foreground">API address</dt>
-              <dd className="font-semibold">{API_URL}</dd>
-            </div>
+        <Panel id="about" title="About" icon="info" subtitle="Version, API connection, and links">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+            <dt className="text-muted-foreground">Version</dt>
+            <dd className="font-semibold">DocuRAG {pkg.version}</dd>
+            <dt className="text-muted-foreground">API</dt>
+            <dd className="flex items-center gap-2 font-semibold">
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full ${api === "ok" ? "bg-accent" : api === "down" ? "bg-red-500" : "bg-muted-foreground"}`}
+              />
+              {API_URL} {api === "ok" ? "(connected)" : api === "down" ? "(not reachable)" : ""}
+            </dd>
           </dl>
           <div className="flex flex-wrap gap-2">
             <a href={`${API_URL}/docs`} target="_blank" rel="noreferrer" className={button}>
@@ -142,7 +662,7 @@ export function Settings() {
               Source code
             </a>
           </div>
-        </Section>
+        </Panel>
       </div>
     </main>
   );

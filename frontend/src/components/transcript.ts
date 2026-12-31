@@ -1,4 +1,4 @@
-import { PROVIDER_LABEL, memorySwitches, modelLabel, modelSwitches, type AnswerMeta, type Message } from "./chat-context";
+import { PROVIDER_LABEL, memorySwitches, modeSwitches, modelLabel, modelSwitches, type AnswerMeta, type Message } from "./chat-context";
 
 export type TranscriptFormat = "markdown" | "plain";
 
@@ -15,6 +15,7 @@ function metaText(meta: AnswerMeta): string {
   }
   if (meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
   if (meta.route === "chat") parts.push("no search");
+  if (meta.freeform) parts.push("freeform, not from your files");
   parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
   return parts.join(" · ");
 }
@@ -39,6 +40,7 @@ export function buildTranscript(title: string, messages: Message[], format: Tran
   const text = (s: string) => (md ? s : stripMarkdown(s));
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
+  const modeChanges = modeSwitches(messages);
   const lines: string[] = [md ? `# ${title}` : title, "Exported from DocuRAG"]; // no date or time, by design
   let seenQuestion = false;
 
@@ -50,6 +52,12 @@ export function buildTranscript(title: string, messages: Message[], format: Tran
     }
     if (sw) {
       const label = `Switched to ${modelLabel(sw)} (${PROVIDER_LABEL[sw.provider] ?? sw.provider})`;
+      lines.push("", md ? `*${label}*` : `--- ${label} ---`);
+    }
+    if (modeChanges.has(i)) {
+      const label = modeChanges.get(i)
+        ? "Switched to Freeform: answers come from the model's own knowledge, not your files"
+        : "Switched to Sourced: answers come only from your files, with citations";
       lines.push("", md ? `*${label}*` : `--- ${label} ---`);
     }
     if (memoryChanges.has(i)) {

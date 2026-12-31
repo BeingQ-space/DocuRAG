@@ -1,0 +1,41 @@
+// Small stroke icons for section headers and toolbars (24x24 grid, currentColor).
+import type { ReactNode } from "react";
+
+const PATHS: Record<string, ReactNode> = {
+  palette: <path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.9-.7-1.4-.7-2.2 0-.9.7-1.6 1.6-1.6H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3zM7.5 11.5h.01M10 7.5h.01M14.5 7.5h.01" />,
+  answers: <path d="M5 5h14v10H9l-4 4V5zM9 9h6M9 12h4" />,
+  shield: <path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6l7-3z" />,
+  folder: <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11z" />,
+  drive: <path d="M4 14h16M4 14l2.5-8h11L20 14v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4zM16.5 16.5h.01" />,
+  keyboard: <path d="M3 7h18v10H3V7zM7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8" />,
+  chats: <path d="M4 5h11v8H8l-4 3V5zM9 16v1h7l4 3v-9h-3" />,
+  info: <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01" />,
+  upload: <path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />,
+  library: <path d="M5 4h4v16H5V4zM11 4h4v16h-4V4zM16.5 5.5l3.5 1-3.5 13.5-3.5-1" />,
+  cpu: <path d="M8 8h8v8H8V8zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3M5 5h14v14H5V5z" />,
+  chip: <path d="M4 7h16v10H4V7zM8 11h3M8 14h5" />,
+  database: <path d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />,
+  chart: <path d="M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6" />,
+  pie: <path d="M12 3v9h9a9 9 0 1 1-9-9zM15 3.5A9 9 0 0 1 20.5 9H15V3.5z" />,
+  activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+  heart: <path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" />,
+  filter: <path d="M4 5h16l-6 7v6l-4 2v-8L4 5z" />,
+  sort: <path d="M7 4v16M4 17l3 3 3-3M17 20V4M14 7l3-3 3 3" />,
+  list: <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />,
+  chevron: <path d="M6 9l6 6 6-6" />,
+  sun: <path d="M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />,
+  moon: <path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z" />,
+  monitor: <path d="M3 4h18v12H3V4zM8 20h8M12 16v4" />,
+  terminal: <path d="M4 4h16v16H4V4zM8 9l3 3-3 3M13 15h3" />,
+  file: <path d="M6 3h8l4 4v14H6V3zM14 3v4h4" />,
+  check: <path d="M5 12l5 5 9-10" />,
+  share: <path d="M12 3v12M8 7l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7" />,
+};
+
+export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {PATHS[name] ?? null}
+    </svg>
+  );
+}

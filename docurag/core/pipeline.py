@@ -22,14 +22,16 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 31 functions, and one main.
+P.S. File contains 5 sections, 1 class, 42 functions, and one main.
 """
 
 
+import datetime
 import hashlib
 import json
 import os
 import re
+import time
 import urllib.request
 from pathlib import Path
 from typing import Dict, List
@@ -39,6 +41,7 @@ from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
+from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_ollama import ChatOllama
@@ -63,6 +66,15 @@ CHUNK_STRATEGY = os.environ.get("CHUNK_STRATEGY", "sentences") # "sentences": re
 CHUNK_HEADERS = os.environ.get("CHUNK_HEADERS", "0") == "1" # start each chunk with its document and page
 LEGACY_CHUNKING = {"strategy": "lines", "size": 500, "overlap": 50, "headers": False} # indexes built before settings were saved
 CHUNKING_FILE = "docurag_chunking.json"                    # saved next to the index
+GENERAL_LABEL = "[General knowledge, not from the user's documents]" # marks Freeform answers in history
+
+# Documents: PDFs, plus images read with OCR
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp")
+DOC_EXTENSIONS = (".pdf",) + IMAGE_EXTENSIONS
+OCR_MODE = os.environ.get("OCR", "auto").lower()            # auto: OCR images and PDF pages without text; off: never
+OCR_MIN_CHARS = int(os.environ.get("OCR_MIN_CHARS", 40))    # a PDF page with less text than this gets OCR
+OCR_DPI = 200                                               # rendering resolution for OCR
+_OCR_ENGINE = None                                          # loaded on first use
 
 HISTORY_TURNS = 6 # earlier question/answer pairs sent to the model, at most
 HISTORY_CHARS = 1500 # longer earlier answers are trimmed to this
@@ -240,13 +252,15 @@ def download_pdfs(urls, dest_path):
 
 
 # FUNCTION 7
-def load_and_chunk(pdf_paths: List[Path]):
+def load_and_chunk(pdf_paths: List[Path], passwords=None):
     """
-    Loads PDFs, splits them into overlapping chunks, and tags citation metadata. Files
-    that fail to parse are skipped (logged) rather than aborting the run.
+    Loads documents (PDFs and images, with OCR where needed), splits them into
+    overlapping chunks, and tags citation metadata. Files that fail to load, or
+    need a password, are skipped (logged) rather than aborting the run.
 
     Args:
-        pdf_paths: List of PDF file Paths to process.
+        pdf_paths: List of document Paths to process.
+        passwords: Optional {file name: password} for password-protected PDFs.
     
     Returns:
         A tuple (all_chunks, chunked_pdf_names) where all_chunks is the list of all
@@ -273,10 +287,12 @@ def load_and_chunk(pdf_paths: List[Path]):
     for pf in pdf_files:
         print(f"Loading and parsing file: {pf.name}...")
         try:
-            loader = PyPDFLoader(pf)
-            docs = loader.load()    # extract text from each page
+            docs = load_document(pf, (passwords or {}).get(pf.name))   # text layer, OCR where needed
+        except PasswordRequired:
+            print(f"Skipping {pf.name}: it's password-protected; unlock it on the Documents page.")
+            continue
         except Exception as e:
-            print(f"Error parsing {pf} with PyPDFLoader: {e}")
+            print(f"Error reading {pf}: {e}")
             continue
 
         print(f"\n Loaded {len(docs)} total pages from {pf.name}.")
@@ -382,7 +398,7 @@ def add_new_pdfs_if_needed():
         if downloaded:
             print(f"Downloaded {len(downloaded)} public PDFs into {PDF_PATH.resolve()}")
     
-    pdf_files = sorted(PDF_PATH.glob("*.pdf"))
+    pdf_files = document_files()
     if not pdf_files:
         print(f"No PDFs found in {PDF_PATH.resolve()}")
         return 0
@@ -423,8 +439,12 @@ def add_new_pdfs_if_needed():
         return 0
 
     # update manifest fingerprints ONLY for successfully chunked PDFs
+    now = _now_iso()
     for pf_name in chunked_pdf_names:
-        manifest[pf_name] = {"sha256": digests[pf_name]}
+        previous = manifest.get(pf_name) or {}
+        manifest[pf_name] = {"sha256": digests[pf_name],
+                             "added_at": previous.get("added_at") or now, # kept across re-indexing
+                             "indexed_at": now}
     
     save_manifest(manifest)
     save_chunking()
@@ -588,8 +608,12 @@ def retrieve_top_k(query: str, k: int = 5):
 
     embeddings = build_embeddings()
     vector_db = get_vectordb(embeddings)
+    docs = []
+    for doc, score in vector_db.similarity_search_with_score(query, k=k):
+        doc.metadata["distance"] = round(float(score), 4) # lower = closer; shown in Trace and Citations
+        docs.append(doc)
 
-    return vector_db.similarity_search(query, k=k)
+    return docs
 
 
 # FUNCTION 16
@@ -622,29 +646,40 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     search_query = query
     route_taken = None # "chat" or "search" when routing is on
     planner_reply = None # the planner's raw reply, shown in the Trace tab
+    timings = {} # milliseconds per stage, shown in the Trace tab
     if route:
+        t0 = time.perf_counter()
         route_taken, planned, plan = plan_message(llm, history, query)
+        timings["route_ms"] = _ms_since(t0)
         calls.append(plan)
         planner_reply = (message_text(plan) or
                          f'{{"route": "{route_taken}", "query": "{planned}"}}')[:300]
         if route_taken == "chat":
+            t0 = time.perf_counter()
             resp = chat_reply(llm, history, query)
+            timings["generate_ms"] = _ms_since(t0)
             answer_text = clean_answer(message_text(resp))
             if with_meta:
                 meta = response_meta(calls + [resp])
-                meta.update(search_query=None, route="chat", planner_reply=planner_reply)
+                meta.update(search_query=None, route="chat", planner_reply=planner_reply, timings=timings)
                 return answer_text, [], [], meta
             return answer_text, [], []
         if history and planned != query:
             search_query = planned # the planner already resolved the follow-up
         elif history: # no standalone query from the planner: rewrite as before
+            t0 = time.perf_counter()
             search_query, rewrite = condense_question(llm, history, query)
+            timings["rewrite_ms"] = _ms_since(t0)
             calls.append(rewrite)
     elif history:
+        t0 = time.perf_counter()
         search_query, rewrite = condense_question(llm, history, query)
+        timings["rewrite_ms"] = _ms_since(t0)
         calls.append(rewrite)
 
+    t0 = time.perf_counter()
     docs = retrieve_top_k(search_query, top_k)
+    timings["retrieve_ms"] = _ms_since(t0)
     context = format_retrieval_context(docs)
     citations = docs_citations(docs)
 
@@ -662,15 +697,19 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         "bracketed number, and never copy the '(source=... page=...)' labels. "
         "Do not cite sources you don't/didn't use. "
         "Earlier turns of the conversation may come first so you can follow up on "
-        "them; still answer only from the numbered context below."),
+        "them; still answer only from the numbered context below. An earlier answer "
+        "that starts with [General knowledge, not from the user's documents] did not "
+        "come from the documents: never cite it or present it as a document fact."),
         MessagesPlaceholder("history", optional=True),
         ("user",
         "Question: {question}\n\nContext:\n{context}\n\nAnswer:")
     ])
 
     chain = prompt | llm
+    t0 = time.perf_counter()
     resp = chain.invoke({"question": query, "context": context,
                          "history": history_messages(history)})
+    timings["generate_ms"] = _ms_since(t0)
 
     content = getattr(resp, "content", str(resp))
     if isinstance(content, list):   # some models return content blocks
@@ -690,6 +729,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         meta = response_meta(calls + [resp])
         meta["search_query"] = search_query if history else None
         meta["route"] = route_taken
+        meta["timings"] = timings
         meta["planner_reply"] = planner_reply
         return answer_text, citations, docs, meta
     return answer_text, citations, docs
@@ -1054,8 +1094,9 @@ def save_chunking():
 def reset_index():
     """
     Empties the index so the next ingest re-adds every PDF: deletes the Chroma
-    collection, clears the manifest, and forgets the saved chunking settings.
-    The PDFs themselves are untouched.
+    collection, blanks every manifest fingerprint (keeping when each file was
+    first added, and dropping files that are gone), and forgets the saved
+    chunking settings. The PDFs themselves are untouched.
     """
 
     if CHROMA_PATH.exists():
@@ -1063,12 +1104,292 @@ def reset_index():
             chromadb.PersistentClient(path=str(CHROMA_PATH)).delete_collection(COLLECTION_NAME)
         except Exception:
             pass # no collection yet
-    save_manifest({})
+    keep = {}
+    for name, entry in load_manifest().items():
+        if (PDF_PATH / name).is_file():
+            keep[name] = {"sha256": None, **{k: entry[k] for k in ("added_at", "password_protected") if k in entry}}
+    save_manifest(keep)
     (CHROMA_PATH / CHUNKING_FILE).unlink(missing_ok=True)
 
 
-# ___ SECTION 5: CLI HELPERS & MAIN ___
 # FUNCTION 31
+def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, history=None):
+    """
+    Answers from the model's own knowledge (Freeform mode): no search, no
+    citations, and the user's files aren't used.
+
+    Args:
+        query: The user's question.
+        llm_kwargs: Provider/model override, or None for the default.
+        with_meta: Also return the model's reported name and token counts.
+        history: Optional earlier (question, answer) pairs, oldest first.
+
+    Returns:
+        Like answer_with_citations: (answer, [], []) or, with meta, (answer, [], [], meta).
+    """
+
+    llm = build_llm(**(llm_kwargs or {}))
+    t0 = time.perf_counter()
+    resp = llm.invoke([
+        SystemMessage(content=(
+            "You are DocuRAG in Freeform mode: answer from your own general knowledge. The "
+            "user's documents are not searched or used in this mode, so never claim an answer "
+            "comes from them, and don't use [n] citations. Be accurate and concise, and say "
+            "when you're unsure. Earlier turns may come first; answers there that don't start "
+            f"with {GENERAL_LABEL} came from the user's documents.")),
+        *history_messages(history),
+        HumanMessage(content=query),
+    ])
+    generate_ms = _ms_since(t0)
+    answer = re.sub(r"\s*\[\d+\]", "", clean_answer(message_text(resp))).strip() # no citations in Freeform mode
+
+    if with_meta:
+        meta = response_meta([resp])
+        meta.update(search_query=None, route=None, timings={"generate_ms": generate_ms})
+        return answer, [], [], meta
+
+    return answer, [], []
+
+
+# CLASS 1
+class PasswordRequired(Exception):
+    """A PDF that can't be opened without its password."""
+
+
+# FUNCTION 32
+def _now_iso():
+    """The current time in UTC, ISO 8601 to the second (stored, never shown unless asked)."""
+
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+# FUNCTION 33
+def _ms_since(t0):
+    """Milliseconds since a time.perf_counter() reading, rounded."""
+
+    return round((time.perf_counter() - t0) * 1000)
+
+
+# FUNCTION 34
+def document_files():
+    """
+    The documents in PDF_PATH: PDFs and supported images, sorted by name.
+
+    Returns:
+        A list of Paths.
+    """
+
+    if not PDF_PATH.exists():
+        return []
+
+    return sorted((p for p in PDF_PATH.iterdir() if p.is_file() and p.suffix.lower() in DOC_EXTENSIONS),
+                  key=lambda p: p.name.lower())
+
+
+# FUNCTION 35
+def is_image(path):
+    """Whether a file is one of the supported image types (read with OCR)."""
+
+    return Path(path).suffix.lower() in IMAGE_EXTENSIONS
+
+
+# FUNCTION 36
+def ocr_available():
+    """
+    Whether OCR can run: OCR isn't turned off and the OCR packages are installed.
+
+    Returns:
+        True or False.
+    """
+
+    if OCR_MODE == "off":
+        return False
+    try:
+        import pypdfium2  # noqa: F401
+        import rapidocr  # noqa: F401
+    except ImportError:
+        return False
+
+    return True
+
+
+# FUNCTION 37
+def ocr_lines_in_order(boxes, texts, width):
+    """
+    Puts OCR'd lines in reading order. OCR reads straight across a page, which
+    interleaves two-column text, so lines in a two-column region are read left
+    column first, then right; lines spanning both columns (titles) stay in place.
+
+    Args:
+        boxes: Each line's corner points [(x, y), ...].
+        texts: Each line's text.
+        width: The page image's width in pixels.
+
+    Returns:
+        The texts in reading order.
+    """
+
+    items = []
+    for box, text in zip(boxes, texts):
+        xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
+        items.append((min(xs), min(ys), max(xs), text))
+    lo, hi = width * 0.45, width * 0.55
+    rows = sorted(items, key=lambda i: (i[1], i[0]))
+    if sum(1 for i in items if i[2] <= hi) < 5 or sum(1 for i in items if i[0] >= lo) < 5:
+        return [i[3] for i in rows]                              # single column
+
+    ordered, block = [], []
+    for item in rows:
+        if item[0] < lo and item[2] > hi:                        # spans both columns
+            ordered += [i[3] for i in sorted(block, key=lambda i: (i[0] >= lo, i[1]))]
+            block = []
+            ordered.append(item[3])
+        else:
+            block.append(item)
+    ordered += [i[3] for i in sorted(block, key=lambda i: (i[0] >= lo, i[1]))]
+
+    return ordered
+
+
+# FUNCTION 38
+def ocr_image(image):
+    """
+    Reads the text in an image with the bundled offline OCR models.
+
+    Args:
+        image: A PIL image.
+
+    Returns:
+        The text, one line per OCR'd line, in reading order.
+    """
+
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        from rapidocr import RapidOCR
+        # Its constructor sets its logger from its own config (INFO by default), so
+        # ask for warnings only through that config: model loading stays quiet.
+        _OCR_ENGINE = RapidOCR(params={"Global.log_level": "warning"})
+    result = _OCR_ENGINE(image)
+    texts = list(result.txts or [])
+    boxes = result.boxes if result.boxes is not None else []
+
+    return "\n".join(ocr_lines_in_order(boxes, texts, image.width))
+
+
+# FUNCTION 39
+def pdf_lock_state(path, password=""):
+    """
+    How a PDF is protected: "none", "open" (encrypted, but opens without a
+    password, e.g. copy-protected), or "locked" (the given password doesn't open it).
+
+    Args:
+        path: The PDF.
+        password: A password to try ("" for none).
+
+    Returns:
+        "none", "open", or "locked".
+    """
+
+    from pypdf import PdfReader
+    reader = PdfReader(str(path))
+    if not reader.is_encrypted:
+        return "none"
+    try:
+        return "open" if reader.decrypt(password or "") else "locked"
+    except Exception:
+        return "locked"
+
+
+# FUNCTION 40
+def load_document(path, password=None):
+    """
+    Loads one document as pages. PDFs use their text layer; pages with almost no
+    text (scans) are rendered and read with OCR. Images are read with OCR as a
+    single page. OCR'd pages are tagged with metadata["ocr"] = True.
+
+    Args:
+        path: The document's Path.
+        password: The PDF's password, if it has one.
+
+    Returns:
+        A list of page Documents (empty if nothing could be read).
+
+    Raises:
+        PasswordRequired: If the PDF needs a password that wasn't given (or is wrong).
+        RuntimeError: If it's an image and OCR isn't available.
+    """
+
+    path = Path(path)
+    if is_image(path):
+        if not ocr_available():
+            raise RuntimeError("images are read with OCR, which is turned off or not installed")
+        from PIL import Image
+        with Image.open(path) as im:
+            text = ocr_image(im.convert("RGB"))
+        return [Document(page_content=text, metadata={"source": path.name, "page": 0, "ocr": True})] if text.strip() else []
+
+    state = pdf_lock_state(path, password or "")
+    if state == "locked":
+        raise PasswordRequired(path.name)
+    pages = PyPDFLoader(str(path), password=(password or "") if state != "none" else None).load()
+    sparse = [i for i, d in enumerate(pages) if len(d.page_content.strip()) < OCR_MIN_CHARS]
+    if sparse and ocr_available():
+        import pypdfium2
+        pdf = pypdfium2.PdfDocument(str(path), password=password or None)
+        try:
+            for i in sparse:
+                text = ocr_image(pdf[i].render(scale=OCR_DPI / 72).to_pil())
+                if text.strip():
+                    pages[i].page_content = text
+                    pages[i].metadata["ocr"] = True
+        finally:
+            pdf.close()
+
+    return pages
+
+
+# FUNCTION 41
+def index_locked_document(name, password):
+    """
+    Indexes a password-protected PDF with its password. The password is used
+    once and never stored; the manifest records only that the file needed one,
+    so a later rebuild shows it as locked again instead of dropping it silently.
+
+    Args:
+        name: The PDF's file name in PDF_PATH.
+        password: Its password.
+
+    Returns:
+        No. of chunks added.
+
+    Raises:
+        FileNotFoundError: If there's no such file.
+        ValueError: If the password is wrong or no text could be read.
+    """
+
+    path = PDF_PATH / name
+    if not path.is_file():
+        raise FileNotFoundError(name)
+    if pdf_lock_state(path, password) == "locked":
+        raise ValueError("That password doesn't open this PDF.")
+    chunks, _names = load_and_chunk([path], {name: password})
+    if not chunks:
+        raise ValueError("No text could be read from this PDF.")
+
+    remove_chunks(name)
+    get_vectordb(build_embeddings()).add_documents(chunks)
+    manifest = load_manifest()
+    now = _now_iso()
+    manifest[name] = {"sha256": sha256_file(path), "password_protected": True,
+                      "added_at": (manifest.get(name) or {}).get("added_at") or now, "indexed_at": now}
+    save_manifest(manifest)
+    save_chunking()
+
+    return len(chunks)
+
+
+# ___ SECTION 5: CLI HELPERS & MAIN ___
+# FUNCTION 42
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).

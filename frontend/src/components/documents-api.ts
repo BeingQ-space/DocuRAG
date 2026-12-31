@@ -1,18 +1,27 @@
 import { API_URL } from "./chat-context";
 
-export type DocStatus = "indexed" | "changed" | "not_indexed" | "missing";
+export type DocStatus = "indexed" | "changed" | "not_indexed" | "locked" | "missing";
+
+// What the file pickers accept: PDFs, and images read with OCR.
+export const DOCUMENT_ACCEPT =
+  "application/pdf,.pdf,image/png,image/jpeg,image/tiff,image/webp,image/bmp,.png,.jpg,.jpeg,.tif,.tiff,.webp,.bmp";
 
 export type DocFile = {
   name: string;
   status: DocStatus;
   chunks: number;
   size: number | null;
-  modified: number | null; // seconds since epoch
+  kind: "pdf" | "image";
+  ocr: boolean; // some or all of it was read with OCR
+  password_protected: boolean;
+  added_at?: string | null; // only when asked for (Settings > Privacy > File dates)
+  indexed_at?: string | null;
+  modified_at?: string | null;
 };
 
 export type UploadResult = {
   name: string;
-  status: "indexed" | "failed" | "rejected";
+  status: "indexed" | "failed" | "rejected" | "locked";
   chunks?: number;
   reason?: string | null;
 };
@@ -27,8 +36,8 @@ async function errorText(res: Response): Promise<string> {
   return `Request failed (${res.status}).`;
 }
 
-export async function fetchDocuments(): Promise<DocFile[]> {
-  const res = await fetch(`${API_URL}/documents`);
+export async function fetchDocuments(withDates = false): Promise<DocFile[]> {
+  const res = await fetch(`${API_URL}/documents${withDates ? "?with_dates=true" : ""}`);
   if (!res.ok) throw new Error(await errorText(res));
   return (await res.json()).files;
 }
@@ -49,6 +58,38 @@ export async function deleteDocument(name: string): Promise<DocFile[]> {
   return (await res.json()).files;
 }
 
+// Indexes a password-protected PDF. The password is sent once and never stored.
+export async function unlockDocument(name: string, password: string): Promise<DocFile[]> {
+  const res = await fetch(`${API_URL}/documents/${encodeURIComponent(name)}/unlock`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  if (!res.ok) throw new Error(await errorText(res));
+  return (await res.json()).files;
+}
+
+// Password protection. Passwords go to the API once and are never stored.
+export async function protectedCopy(name: string, password: string, currentPassword?: string): Promise<Blob> {
+  const res = await fetch(`${API_URL}/documents/${encodeURIComponent(name)}/protected-copy`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password, current_password: currentPassword || null }),
+  });
+  if (!res.ok) throw new Error(await errorText(res));
+  return await res.blob();
+}
+
+export async function protectDocument(name: string, password: string, currentPassword?: string): Promise<{ name: string; files: DocFile[] }> {
+  const res = await fetch(`${API_URL}/documents/${encodeURIComponent(name)}/protect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password, current_password: currentPassword || null }),
+  });
+  if (!res.ok) throw new Error(await errorText(res));
+  return await res.json();
+}
+
 export async function indexNow(): Promise<number> {
   const res = await fetch(`${API_URL}/ingest`, { method: "POST" });
   if (!res.ok) throw new Error(await errorText(res));
@@ -63,6 +104,7 @@ export function uploadSummary(results: UploadResult[]): string {
   if (added.length > 0) {
     parts.push(`Added ${added.length} PDF${added.length === 1 ? "" : "s"} (${chunks.toLocaleString()} chunks)`);
   }
-  for (const r of results.filter((x) => x.status !== "indexed")) parts.push(`${r.name}: ${r.reason ?? r.status}`);
-  return parts.join(" · ") || "Nothing was uploaded.";
+  for (const r of results.filter((x) => x.status !== "indexed"))
+    parts.push(`${r.name}: ${r.status === "locked" ? "needs its password (unlock it on the Documents page)" : (r.reason ?? r.status)}`);
+  return parts.join("; ") || "Nothing was uploaded.";
 }

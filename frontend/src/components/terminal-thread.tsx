@@ -1,7 +1,16 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
-import { PROVIDER_LABEL, memorySwitches, modelLabel, modelSwitches, useChat, type AnswerMeta } from "./chat-context";
+import { scrollWithin } from "./scroll";
+import {
+  PROVIDER_LABEL,
+  memorySwitches,
+  modeSwitches,
+  modelLabel,
+  modelSwitches,
+  useChat,
+  type AnswerMeta,
+} from "./chat-context";
 
 // Accepts the bare question or the form: ask "question"
 function parseCommand(raw: string): string {
@@ -25,14 +34,15 @@ function withMarkers(text: string) {
 }
 
 // One console line with the provider-reported model, tokens, load time, and speed.
-function metaLine(meta: AnswerMeta): string {
+function metaLine(meta: AnswerMeta, details: boolean): string {
   const parts = [meta.reportedModel ?? `${meta.model} (requested)`];
-  if (meta.inputTokens !== null || meta.outputTokens !== null) {
+  if (details && (meta.inputTokens !== null || meta.outputTokens !== null)) {
     parts.push(`${((meta.inputTokens ?? 0) + (meta.outputTokens ?? 0)).toLocaleString()} tokens`);
   }
-  if (meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
+  if (details && meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
   if (meta.route === "chat") parts.push("no search");
-  parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
+  if (meta.freeform) parts.push("freeform, not from your files");
+  if (details) parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
   return `# ${parts.join(" · ")}`;
 }
 
@@ -46,21 +56,22 @@ function Prompt() {
 }
 
 export function TerminalThread() {
-  const { activeId, messages, loading, busy, focus, send, stop } = useChat();
+  const { activeId, messages, loading, busy, focus, send, stop, prefs } = useChat();
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
+  const modeChanges = modeSwitches(messages);
 
   // Keep the newest line in view.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
+    scrollWithin(endRef.current, "end");
   }, [messages.length, loading, activeId]);
 
   // Scroll to a search hit (runs after the effect above, so it wins).
   useEffect(() => {
     if (!focus) return;
-    document.getElementById(`${focus.role === "question" ? "q" : "a"}-${focus.versionId}`)?.scrollIntoView({ block: "center" });
+    scrollWithin(document.getElementById(`${focus.role === "question" ? "q" : "a"}-${focus.versionId}`), "center");
   }, [focus]);
 
   const glow = (role: "question" | "answer", versionId: string) =>
@@ -92,6 +103,11 @@ export function TerminalThread() {
             {memoryChanges.has(i) && (
               <div className="text-accent"># memory turned {memoryChanges.get(i) ? "on" : "off"}</div>
             )}
+            {modeChanges.has(i) && (
+              <div className="text-accent">
+                # switched to {modeChanges.get(i) ? "Freeform (the model's own knowledge)" : "Sourced (cited answers from your files)"}
+              </div>
+            )}
             {m.role === "user" ? (
               <div id={`q-${m.versionId}`} className={`whitespace-pre-wrap rounded transition-colors duration-300 ${glow("question", m.versionId)}`}>
                 <Prompt />
@@ -117,7 +133,7 @@ export function TerminalThread() {
                     # warning: cites {m.unknownCitations.map((n) => `[${n}]`).join(", ")}, not among the retrieved passages
                   </div>
                 )}
-                {(m.citationCheck ?? [])
+                {prefs.showCitationNotes && (m.citationCheck ?? [])
                   .filter((c) => !c.supported)
                   .map((c) => (
                     <div key={`${c.indexes.join("-")}-${c.sentence.slice(0, 24)}`} className="text-amber-600 dark:text-amber-400">
@@ -125,12 +141,12 @@ export function TerminalThread() {
                       {c.sentence.length > 80 ? "…" : ""}&quot; ({c.found}/{c.total} key words)
                     </div>
                   ))}
-                {(m.uncited?.length ?? 0) > 0 && (
+                {prefs.showUncitedNotes && (m.uncited?.length ?? 0) > 0 && (
                   <div className="text-muted-foreground">
                     # check: {m.uncited!.length} statement{m.uncited!.length === 1 ? " has" : "s have"} no citation
                   </div>
                 )}
-                <div className="text-muted-foreground">{metaLine(m.meta)}</div>
+                <div className="text-muted-foreground">{metaLine(m.meta, prefs.showDetails)}</div>
               </div>
             )}
           </Fragment>
@@ -148,7 +164,7 @@ export function TerminalThread() {
         <div ref={endRef} />
       </div>
 
-      <form onSubmit={handleSubmit} className="glass flex gap-3 rounded-2xl p-3">
+      <form onSubmit={handleSubmit} className="glass flex gap-3 rounded-2xl p-3 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-accent">
         <label htmlFor="term-q" className="sr-only">
           Ask a question
         </label>
@@ -165,7 +181,7 @@ export function TerminalThread() {
             type="button"
             onClick={stop}
             aria-label="Stop answering"
-            className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-white dark:text-[#0B1220]"
+            className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-on-accent"
           >
             Stop
           </button>
@@ -173,7 +189,7 @@ export function TerminalThread() {
           <button
             type="submit"
             disabled={busy}
-            className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-white disabled:opacity-50 dark:text-[#0B1220]"
+            className="rounded-lg bg-accent px-5 py-2 font-mono text-sm font-bold text-on-accent disabled:opacity-50"
           >
             Run
           </button>

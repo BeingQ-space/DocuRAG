@@ -153,7 +153,7 @@ def index_stats():
         A dictionary of counts, byte sizes, and settings.
     """
 
-    pdfs = sorted(rag.PDF_PATH.glob("*.pdf")) if rag.PDF_PATH.exists() else []
+    pdfs = rag.document_files()
     out = {
         "collection": rag.COLLECTION_NAME,
         "chunks": 0,
@@ -167,10 +167,12 @@ def index_stats():
         "chunk_overlap": rag.CHUNK_OVERLAP,
         "chunk_strategy": rag.CHUNK_STRATEGY,
         "chunk_headers": rag.CHUNK_HEADERS,
+        "ocr_available": rag.ocr_available(),
+        "ocr_mode": rag.OCR_MODE,
     }
 
     try:
-        out["files_indexed"] = len(rag.load_manifest())
+        out["files_indexed"] = sum(1 for e in rag.load_manifest().values() if e.get("sha256"))
     except Exception:
         pass
     if rag.CHROMA_PATH.exists():

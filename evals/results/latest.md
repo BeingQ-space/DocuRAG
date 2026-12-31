@@ -2,7 +2,7 @@
 
 | Setting | Value |
 |---|---|
-| Commit | 130044c |
+| Commit | 2a163ec |
 | Questions | 30 (0 skipped: document not indexed) |
 | Model | claude-sonnet-5 (anthropic) |
 | Mode | single-pass, top 5 passages, routing on |
@@ -25,22 +25,22 @@ Pages hold several chunks, so two questions: did a passage from an expected page
 |---|---|
 | Correct (every expected fact present) | 22 of 24 (92%) |
 | Expected facts found | 34 of 36 (94%) |
-| Cites an expected page | 23 of 24 (96%) |
+| Cites an expected page | 22 of 24 (92%) |
 | Declined although the answer is in the documents | 0 of 24 (0%) |
 | Declined questions the documents can't answer | 3 of 3 (100%) |
-| Cited sentences supported by their passages | 55 of 55 (100%) |
+| Cited sentences supported by their passages | 49 of 49 (100%) |
 | Answers citing a passage that wasn't retrieved | 0 of 30 (0%) |
 | Routing (small talk skips search, the rest searches) | 30 of 30 (100%) |
 | Errors | 0 |
 | Average time per answer | 2.4 s |
-| Average tokens per answer | 2,186 |
+| Average tokens per answer | 2,222 |
 
 ## Per question
 
 | ID | Type | Page rank | Answer rank | Facts | Cites expected page | Route | Notes |
 |---|---|---|---|---|---|---|---|
 | pa-adult-aerobic | answerable | 3 | 8 | 2/3 | no | search |  |
-| pa-adult-muscle | answerable | 3 | 3 | 1/1 | yes | search |  |
+| pa-adult-muscle | answerable | 3 | 3 | 1/1 | no | search |  |
 | pa-youth | answerable | 2 | 2 | 2/2 | yes | search |  |
 | pa-preschool | answerable | 1 | 1 | 1/1 | yes | search |  |
 | pa-pregnancy | answerable | 1 | 1 | 1/1 | yes | search |  |

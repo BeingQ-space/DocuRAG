@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import { Panel } from "./ui-controls";
+import { BarList, Columns, Donut, SplitBar, Sparkline } from "./charts";
+import { fetchDocuments, type DocFile } from "./documents-api";
+import { useNow } from "./time-ago";
 import { API_URL, PROVIDER_LABEL, useChat, type Conversation, type Turn } from "./chat-context";
 
 // ---------- shapes returned by GET /stats ----------
@@ -61,6 +65,9 @@ type Stats = {
 };
 
 const POLL_MS = 5000;
+const HISTORY = 60; // readings kept for the sparklines: 5 minutes at one every 5 s
+
+type Reading = { cpu: number; memory: number };
 
 function failed(section: object): section is Failed {
   return "error" in section;
@@ -149,17 +156,51 @@ export function usageStats(conversations: Conversation[]): Usage {
   return { ...totals, models };
 }
 
-// ---------- building blocks ----------
+// How answers were made, across every saved chat and version: modes, routing,
+// citation checks, and when questions were asked (for the opt-in activity chart).
+export type AnswerStats = {
+  sourced: number;
+  freeform: number;
+  singlePass: number;
+  agentic: number;
+  searched: number;
+  noSearch: number;
+  supported: number;
+  flagged: number;
+  uncitedAnswers: number;
+  askedAt: number[];
+};
 
-function Card({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
-  return (
-    <section className="glass animate-fade-up rounded-2xl p-5 motion-reduce:animate-none">
-      <h3 className="text-sm font-bold">{title}</h3>
-      <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
-      <div className="mt-4 flex flex-col gap-4">{children}</div>
-    </section>
-  );
+export function answerStats(conversations: Conversation[]): AnswerStats {
+  const out: AnswerStats = { sourced: 0, freeform: 0, singlePass: 0, agentic: 0, searched: 0, noSearch: 0, supported: 0, flagged: 0, uncitedAnswers: 0, askedAt: [] };
+  function walk(turn: Turn | null) {
+    if (!turn) return;
+    for (const v of turn.versions) {
+      if (v.askedAt) out.askedAt.push(v.askedAt);
+      if (v.reply?.role === "assistant") {
+        const m = v.reply.meta;
+        if (m.freeform) out.freeform++;
+        else {
+          out.sourced++;
+          if (v.result?.mode === "agentic") out.agentic++;
+          else out.singlePass++;
+          if (m.route === "chat") out.noSearch++;
+          else out.searched++;
+        }
+        for (const c of v.reply.citationCheck ?? []) {
+          if (c.supported) out.supported++;
+          else out.flagged++;
+        }
+        if ((v.reply.uncited?.length ?? 0) > 0) out.uncitedAnswers++;
+      }
+      walk(v.next);
+    }
+  }
+  for (const c of conversations) walk(c.root);
+  return out;
 }
+
+// ---------- building blocks ----------
 
 // "usage" meters turn amber at 85% and red at 95%; "plain" ones (where
 // higher is good, like GPU share) always use the accent color.
@@ -231,43 +272,51 @@ function Note({ children }: { children: ReactNode }) {
 
 // ---------- cards ----------
 
-function SystemCard({ s }: { s?: SystemStats | Failed }) {
+function SystemCard({ s, history, details }: { s?: SystemStats | Failed; history: Reading[]; details: boolean }) {
   const subtitle =
     s && !failed(s) && s.in_docker
       ? "The Docker container running the API, not your Mac itself"
       : "The machine running the API";
   return (
-    <Card title="System" subtitle={subtitle}>
+    <Panel id="ins-system" title="System" icon="cpu" subtitle={subtitle}>
       {!s ? (
         <Note>Loading...</Note>
       ) : failed(s) ? (
         <Note>Unavailable: {s.error}</Note>
       ) : (
         <>
-          <Meter label="CPU" tone="usage" percent={s.cpu_percent} detail={`${s.cpu_percent.toFixed(0)}% of ${s.cpu_count} cores`} />
+          <Meter label="CPU" tone="usage" percent={s.cpu_percent} detail={details ? `${s.cpu_percent.toFixed(0)}% of ${s.cpu_count} cores` : `${s.cpu_percent.toFixed(0)}%`} />
           <Meter
             tone="usage"
             label="Memory"
             percent={s.memory_percent}
-            detail={`${formatBytes(s.memory_used)} of ${formatBytes(s.memory_total)}`}
+            detail={details ? `${formatBytes(s.memory_used)} of ${formatBytes(s.memory_total)}` : `${s.memory_percent.toFixed(0)}%`}
           />
           <Meter
             tone="usage"
             label="Disk (data folder)"
             percent={s.disk_total ? (1 - s.disk_free / s.disk_total) * 100 : 0}
-            detail={`${formatBytes(s.disk_free)} free of ${formatBytes(s.disk_total)}`}
+            detail={details ? `${formatBytes(s.disk_free)} free of ${formatBytes(s.disk_total)}` : `${formatBytes(s.disk_free)} free`}
           />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Sparkline label="CPU, last few minutes" values={history.map((h) => h.cpu)} />
+            <Sparkline label="Memory, last few minutes" values={history.map((h) => h.memory)} />
+          </div>
           <Rows
             rows={[
               ["API process memory", formatBytes(s.process_memory)],
               ["API uptime", formatDuration(s.uptime_seconds)],
-              ["Python", s.python],
-              ["Platform", s.platform],
+              ...(details
+                ? ([
+                    ["Python", s.python],
+                    ["Platform", s.platform],
+                  ] as [string, string][])
+                : []),
             ]}
           />
         </>
       )}
-    </Card>
+    </Panel>
   );
 }
 
@@ -279,9 +328,9 @@ function unloadText(expiresAt: string | null, fetchedAt: number | null): string 
   return `unloads in ~${minutes} min`;
 }
 
-function AcceleratorCard({ a, fetchedAt }: { a?: AcceleratorStats | Failed; fetchedAt: number | null }) {
+function AcceleratorCard({ a, fetchedAt, details }: { a?: AcceleratorStats | Failed; fetchedAt: number | null; details: boolean }) {
   return (
-    <Card title="Models and acceleration" subtitle="What's loaded right now and where it runs">
+    <Panel id="ins-accel" title="Models and acceleration" icon="chip" subtitle="What's loaded right now and where it runs">
       {!a ? (
         <Note>Loading...</Note>
       ) : failed(a) ? (
@@ -298,28 +347,34 @@ function AcceleratorCard({ a, fetchedAt }: { a?: AcceleratorStats | Failed; fetc
                 <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                   <span className="font-semibold">{m.name}</span>
                   <span className="text-xs text-muted-foreground">
-                    {[m.parameter_size, m.quantization, unloadText(m.expires_at, fetchedAt)].filter(Boolean).join(" · ")}
+                    {[m.parameter_size, m.quantization, unloadText(m.expires_at, fetchedAt)].filter(Boolean).join(", ")}
                   </span>
                 </div>
                 <Meter
                   label="In GPU memory"
                   percent={(m.gpu_share ?? 0) * 100}
-                  detail={`${Math.round((m.gpu_share ?? 0) * 100)}% · ${formatBytes(m.size_vram)} of ${formatBytes(m.size)}`}
+                  detail={`${formatBytes(m.size_vram)} of ${formatBytes(m.size)} (${Math.round((m.gpu_share ?? 0) * 100)}%)`}
                 />
               </div>
             ))
           )}
-          <Rows rows={[["Embedding runtimes available", a.onnx_providers.join(", ") || "unknown"]]} />
-          <p className="text-xs text-muted-foreground">{a.gpu_note}</p>
+          {details ? (
+            <>
+              <Rows rows={[["Embedding runtimes available", a.onnx_providers.join(", ") || "unknown"]]} />
+              <p className="text-xs text-muted-foreground">{a.gpu_note}</p>
+            </>
+          ) : (
+            <Note>Hardware details are hidden (Settings, Privacy, System details).</Note>
+          )}
         </>
       )}
-    </Card>
+    </Panel>
   );
 }
 
 function IndexCard({ i }: { i?: IndexStats | Failed }) {
   return (
-    <Card title="Document index" subtitle="What's searchable, and how it's stored">
+    <Panel id="ins-index" title="Document index" icon="database" subtitle="What's searchable, and how it's stored">
       {!i ? (
         <Note>Loading...</Note>
       ) : failed(i) ? (
@@ -330,19 +385,19 @@ function IndexCard({ i }: { i?: IndexStats | Failed }) {
             items={[
               ["Chunks", i.chunks.toLocaleString()],
               ["Files indexed", i.files_indexed.toLocaleString()],
-              ["PDFs in folder", i.pdfs_in_folder.toLocaleString()],
+              ["Files in folder", i.pdfs_in_folder.toLocaleString()],
               ["Index size", formatBytes(i.index_bytes)],
             ]}
           />
           {i.pdfs_in_folder > i.files_indexed && (
             <p className="text-xs text-amber-600 dark:text-amber-400">
-              {i.pdfs_in_folder - i.files_indexed} PDF{i.pdfs_in_folder - i.files_indexed === 1 ? "" : "s"} in the folder
+              {i.pdfs_in_folder - i.files_indexed} file{i.pdfs_in_folder - i.files_indexed === 1 ? "" : "s"} in the folder
               {i.pdfs_in_folder - i.files_indexed === 1 ? " isn't" : " aren't"} indexed yet.
             </p>
           )}
           <Rows
             rows={[
-              ["PDF folder size", formatBytes(i.pdf_bytes)],
+              ["Folder size", formatBytes(i.pdf_bytes)],
               ["Embeddings", `${i.embedding_model} (${i.embedding_backend})`],
               [
                 "Chunking",
@@ -353,13 +408,13 @@ function IndexCard({ i }: { i?: IndexStats | Failed }) {
           />
         </>
       )}
-    </Card>
+    </Panel>
   );
 }
 
 function UsageCard({ u }: { u: Usage }) {
   return (
-    <Card title="Your usage" subtitle="From the chats saved in this browser, every version included">
+    <Panel id="ins-usage" title="Your usage" icon="chart" subtitle="From the chats saved in this browser, every version included">
       <Tiles
         items={[
           ["Chats", u.chats.toLocaleString()],
@@ -406,15 +461,144 @@ function UsageCard({ u }: { u: Usage }) {
           {u.errors} question{u.errors === 1 ? "" : "s"} ended in an error or interruption.
         </p>
       )}
-    </Card>
+    </Panel>
   );
 }
 
 // ---------- page ----------
 
+function ModelChartCard({ u }: { u: Usage }) {
+  return (
+    <Panel id="ins-models" title="Model usage" icon="pie" subtitle="Answers per model, and how long each takes on average">
+      {u.models.length === 0 ? (
+        <Note>No answers yet.</Note>
+      ) : (
+        <>
+          <Donut label="Answers per model" parts={u.models.map((m) => ({ label: m.model, value: m.answers }))} />
+          <BarList label="Average time per answer" items={u.models.map((m) => ({ label: m.model, value: m.avgSeconds }))} format={(v) => `${v.toFixed(1)} s`} />
+        </>
+      )}
+    </Panel>
+  );
+}
+
+function HealthCard({ a }: { a: AnswerStats }) {
+  const checked = a.supported + a.flagged;
+  return (
+    <Panel id="ins-health" title="Answer health" icon="heart" subtitle="How well cited sentences match their passages">
+      {checked === 0 ? (
+        <Note>No cited answers yet.</Note>
+      ) : (
+        <>
+          <Donut
+            label="Cited sentences"
+            center={`${Math.round((a.supported / checked) * 100)}%`}
+            parts={[
+              { label: "Supported by their passage", value: a.supported },
+              { label: "Flagged by the citation check", value: a.flagged },
+            ]}
+          />
+          <Tiles
+            items={[
+              ["Cited sentences checked", checked.toLocaleString()],
+              ["Answers with uncited statements", a.uncitedAnswers.toLocaleString()],
+            ]}
+          />
+        </>
+      )}
+    </Panel>
+  );
+}
+
+function ModesCard({ a }: { a: AnswerStats }) {
+  const total = a.sourced + a.freeform;
+  return (
+    <Panel id="ins-modes" title="Modes" icon="answers" subtitle="Where answers came from and how they were found">
+      {total === 0 ? (
+        <Note>No answers yet.</Note>
+      ) : (
+        <>
+          <SplitBar label="Answer source" parts={[{ label: "Sourced", value: a.sourced }, { label: "Freeform", value: a.freeform }]} />
+          <SplitBar label="Sourced answers: how they searched" parts={[{ label: "Single-pass", value: a.singlePass }, { label: "Agentic", value: a.agentic }]} />
+          <SplitBar label="Sourced answers: routing" parts={[{ label: "Searched", value: a.searched }, { label: "No search needed", value: a.noSearch }]} />
+        </>
+      )}
+    </Panel>
+  );
+}
+
+function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }) {
+  const label = (d: DocFile, i: number) => (names ? d.name : `Document ${i + 1}`);
+  const indexed = (docs ?? []).filter((d) => d.chunks > 0).sort((a, b) => b.chunks - a.chunks);
+  const shown = indexed.slice(0, 8);
+  const all = docs ?? [];
+  return (
+    <Panel id="ins-library" title="Library" icon="library" subtitle={names ? "Chunks per document and the kinds of files" : "Chunks per document (names hidden in Settings, Privacy)"}>
+      {!docs ? (
+        <Note>Loading...</Note>
+      ) : all.length === 0 ? (
+        <Note>No files yet.</Note>
+      ) : (
+        <>
+          <BarList label="Chunks per document" items={shown.map((d, i) => ({ label: label(d, i), value: d.chunks }))} />
+          {indexed.length > shown.length && <Note>Showing the 8 largest of {indexed.length} indexed files.</Note>}
+          <Donut
+            label="Kinds of files"
+            parts={[
+              { label: "PDFs with a text layer", value: all.filter((d) => d.kind === "pdf" && !d.ocr).length },
+              { label: "PDFs read with OCR", value: all.filter((d) => d.kind === "pdf" && d.ocr).length },
+              { label: "Images", value: all.filter((d) => d.kind === "image").length },
+            ].filter((p) => p.value > 0)}
+          />
+          <Tiles
+            items={[
+              ["Password-protected", all.filter((d) => d.password_protected).length.toLocaleString()],
+              ["Need attention", all.filter((d) => d.status !== "indexed").length.toLocaleString()],
+            ]}
+          />
+        </>
+      )}
+    </Panel>
+  );
+}
+
+function ActivityCard({ a, show }: { a: AnswerStats; show: boolean }) {
+  const now = useNow();
+  if (!show) {
+    return (
+      <Panel id="ins-activity" title="Activity over time" icon="activity" subtitle="Questions per day">
+        <Note>Off, because it reveals when you use DocuRAG. Turn it on in Settings, Privacy, Activity over time.</Note>
+      </Panel>
+    );
+  }
+  const days: { label: string; value: number; title: string }[] = [];
+  if (now) {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    for (let i = 13; i >= 0; i--) {
+      const day = new Date(start);
+      day.setDate(start.getDate() - i);
+      const next = new Date(day);
+      next.setDate(day.getDate() + 1);
+      days.push({
+        label: String(day.getDate()),
+        title: day.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }),
+        value: a.askedAt.filter((t) => t >= day.getTime() && t < next.getTime()).length,
+      });
+    }
+  }
+  return (
+    <Panel id="ins-activity" title="Activity over time" icon="activity" subtitle="Questions per day, last 14 days (in this browser's time zone)">
+      {now ? <Columns label="Questions per day" items={days} /> : <Note>Loading...</Note>}
+    </Panel>
+  );
+}
+
 export function Insights() {
-  const { conversations } = useChat();
+  const { conversations, prefs } = useChat();
   const [stats, setStats] = useState<Stats | null>(null);
+  const [history, setHistory] = useState<Reading[]>([]);
+  const [docs, setDocs] = useState<DocFile[] | null>(null);
   const [offline, setOffline] = useState(false);
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
 
@@ -427,6 +611,10 @@ export function Insights() {
         const data: Stats = await res.json();
         if (cancelled) return;
         setStats(data);
+        if (!failed(data.system)) {
+          const reading = { cpu: data.system.cpu_percent, memory: data.system.memory_percent };
+          setHistory((h) => [...h, reading].slice(-HISTORY));
+        }
         setOffline(false);
         setFetchedAt(Date.now());
       } catch {
@@ -434,6 +622,9 @@ export function Insights() {
       }
     }
     void load();
+    fetchDocuments()
+      .then((d) => !cancelled && setDocs(d))
+      .catch(() => !cancelled && setDocs([]));
     const timer = setInterval(load, POLL_MS);
     return () => {
       cancelled = true;
@@ -442,6 +633,7 @@ export function Insights() {
   }, []);
 
   const usage = usageStats(conversations);
+  const answers = answerStats(conversations);
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto p-6">
@@ -452,15 +644,26 @@ export function Insights() {
             {offline
               ? `Can't reach the API at ${API_URL}${stats ? ", showing the last values" : ""}.`
               : fetchedAt
-                ? `Updated ${new Date(fetchedAt).toLocaleTimeString()} · refreshes every 5s`
+                ? "Live, refreshing every 5 seconds"
                 : "Loading..."}
           </p>
         </div>
-        <div className="grid gap-6 lg:grid-cols-2">
-          <SystemCard s={stats?.system} />
-          <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} />
-          <IndexCard i={stats?.index} />
-          <UsageCard u={usage} />
+        {/* Two independent columns: each card keeps its natural height and collapses
+            fully, and cards never jump between columns when others collapse. */}
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <div className="flex flex-col gap-6">
+            <SystemCard s={stats?.system} history={history} details={prefs.showSystemDetails} />
+            <IndexCard i={stats?.index} />
+            <UsageCard u={usage} />
+            <HealthCard a={answers} />
+            <ActivityCard a={answers} show={prefs.showActivity} />
+          </div>
+          <div className="flex flex-col gap-6">
+            <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} />
+            <LibraryCard docs={docs} names={prefs.showDocNames} />
+            <ModelChartCard u={usage} />
+            <ModesCard a={answers} />
+          </div>
         </div>
       </div>
     </main>
