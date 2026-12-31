@@ -41,6 +41,7 @@ Language models don't know what's in your private documents, and when they don't
 - **Conversations with memory.** Follow-up questions understand earlier turns. Edit a question or retry an answer to get a new version (arrows flip between them), and search across all chats.
 - **Bring your own PDFs.** Upload or drag and drop. A SHA-256 manifest skips unchanged files, and re-indexing a changed file replaces its old passages instead of duplicating them.
 - **Look inside the index.** Browse stored chunks and test retrieval with distance scores.
+- **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
 - **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer.
 - **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored.
 - **Extras.** Back up and restore chats in Settings, timestamps on hover, a message box that grows as you type, a terminal view, copy or download chats as Markdown or text, light and dark themes, a stop button, a REST API with interactive docs, and the original Gradio interface.
@@ -68,6 +69,35 @@ The engine (`docurag/core`) has no web code: the FastAPI server and the Gradio U
 </p>
 
 The same engine over HTTP, recorded with Claude Sonnet 5 (each answer names its model). The demo is a [VHS](https://github.com/charmbracelet/vhs) script; re-record it with `vhs docs/demo.tape` while the API is running.
+
+## Evaluation
+`evals/questions.jsonl` holds 30 questions: 24 with known answers and every page that states them, 3 the documents can't answer, and 3 small-talk messages. One command scores DocuRAG against them and writes a report to `evals/results/latest.md`.
+
+```zsh
+uv run python -m docurag.evaluation                      # retrieval only: no model calls, about a minute
+uv run python -m docurag.evaluation --answers            # also score answers with the default model
+uv run python -m docurag.evaluation --answers --provider ollama --model llama3.2:latest
+```
+
+| Measures | |
+|---|---|
+| Retrieval | An expected page is in the top 1, 3, or 5 passages, and the stricter test: the passages retrieved from it contain every expected fact. MRR: how high each first happens. |
+| Answers | Every expected fact present, cites an expected page, declines when the documents can't answer, cited sentences supported, routing. |
+
+Latest results (Claude Sonnet 5, single-pass, top 5 passages, December 31, 2026; full report in [evals/results/latest.md](evals/results/latest.md)):
+
+| Measure | Result |
+|---|---|
+| Answer retrieved within the top 5 passages | 20 of 24 (83%) |
+| Correct answers (every expected fact present) | 21 of 24 (88%) |
+| Declined questions the documents can't answer | 3 of 3 |
+| Cited sentences supported by their passages | 53 of 53 |
+| Routing (small talk skips search) | 30 of 30 |
+| Average time per answer | 2.5 s |
+
+All three wrong "I don't know" answers came from questions whose answer passage wasn't retrieved; better chunking is the next target.
+
+Questions whose documents aren't indexed are skipped and reported. See [evals/README.md](evals/README.md) to add questions.
 
 ## Getting started
 
@@ -152,12 +182,14 @@ DocuRAG/
 │   │   └── stats.py            system, model, and index statistics
 │   ├── api/
 │   │   └── server.py           FastAPI server (runs as docurag.api:app)
+│   ├── evaluation/             scores retrieval and answers (python -m docurag.evaluation)
 │   └── gradio_ui/
 │       └── interface.py        the original Gradio interface
 ├── frontend/                   Next.js web app
 │   └── src/
 │       ├── app/                pages: chat, documents, database, insights, settings
 │       └── components/         UI, chat state, citation check, API helpers
+├── evals/                      question set with answer keys, and the latest report
 ├── docs/
 │   ├── media/                  diagrams, screenshots, demo GIFs
 │   └── demo.tape               VHS script for the terminal demo
@@ -176,7 +208,7 @@ DocuRAG/
 uv run ruff check .                                   # backend lint
 cd frontend && npm run lint && npx tsc --noEmit        # frontend lint and types
 ```
-CI runs both on every pull request to `main`, cached to stay under two minutes. After changing Python dependencies, refresh the Docker requirements:
+CI runs both, and validates the evaluation set, on every pull request to `main`, cached to stay under two minutes. After changing Python dependencies, refresh the Docker requirements:
 ```zsh
 uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements-txt -o requirements.txt
 ```
@@ -203,6 +235,7 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 
 ## Known limitations
 - **Fixed-size chunking.** Chunks are split at ~500 characters regardless of meaning, which can cut sentences awkwardly or separate a table from its header.
+- **The evaluation set is small.** 24 answerable questions from three documents, scored by matching expected facts: it catches regressions and big differences, not fine-grained ones.
 - **The citation check is word overlap, not understanding.** Heavily paraphrased claims can be flagged, and a claim that passes isn't proven correct.
 - **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement. The same model needed a constrained output format before it could route small talk reliably.
 - **Chats live in one browser.** They're saved in the browser's local storage (about 5 MB) and aren't synced; use Settings to export a backup or move them to another browser.
