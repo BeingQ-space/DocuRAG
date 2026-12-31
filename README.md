@@ -84,18 +84,21 @@ uv run python -m docurag.evaluation --answers --provider ollama --model llama3.2
 | Retrieval | An expected page is in the top 1, 3, or 5 passages, and the stricter test: the passages retrieved from it contain every expected fact. MRR: how high each first happens. |
 | Answers | Every expected fact present, cites an expected page, declines when the documents can't answer, cited sentences supported, routing. |
 
-Latest results (Claude Sonnet 5, single-pass, top 5 passages, December 31, 2026; full report in [evals/results/latest.md](evals/results/latest.md)):
+Latest results (Claude Sonnet 5, single-pass, top 5 passages; full report in [evals/results/latest.md](evals/results/latest.md)):
 
 | Measure | Result |
 |---|---|
-| Answer retrieved within the top 5 passages | 20 of 24 (83%) |
-| Correct answers (every expected fact present) | 21 of 24 (88%) |
+| Answer retrieved within the top 5 passages | 22 of 24 (92%) |
+| Correct answers (every expected fact present) | 22 of 24 (92%) |
+| Said "I don't know" although the answer is in the documents | 0 of 24 |
 | Declined questions the documents can't answer | 3 of 3 |
-| Cited sentences supported by their passages | 53 of 53 |
+| Cited sentences supported by their passages | 55 of 55 |
 | Routing (small talk skips search) | 30 of 30 |
-| Average time per answer | 2.5 s |
+| Average time per answer | 2.4 s |
 
-All three wrong "I don't know" answers came from questions whose answer passage wasn't retrieved; better chunking is the next target.
+Sentence-aware chunking, picked by the chunking sweep ([evals/results/sweep-latest.md](evals/results/sweep-latest.md)), raised answer retrieval from 83% to 92% and correct answers from 88% to 92%, and removed all three wrong "I don't know" answers. The two remaining misses are incomplete rather than wrong: each answer left out a fact from a neighboring passage that wasn't retrieved.
+
+To compare chunking settings before changing them, `uv run python -m docurag.evaluation.sweep` builds a temporary index per setting from your PDFs, scores retrieval for each (no model calls), and writes a table to `evals/results/sweep-latest.md`. Your real index isn't touched.
 
 Questions whose documents aren't indexed are skipped and reported. See [evals/README.md](evals/README.md) to add questions.
 
@@ -148,6 +151,7 @@ Everything is optional except a model: either an API key or Ollama.
 | `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY` | Other providers (supported, not personally tested; need their `langchain-*` package) |
 | `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
 | `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2` |
+| `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `CHUNK_HEADERS` | How PDFs are split: `lines` or `sentences`, characters per chunk, overlap, and `1` to start each chunk with its document and page. Defaults: `sentences`, 500, 50, off (the best setting in the chunking sweep). Changing them rebuilds the index automatically. |
 | `DEMO_MODE=1` | Gradio UI seeds and indexes the PDFs in `demo_docs/` |
 | `GRADIO_HOST`, `GRADIO_PORT` | Where the Gradio UI listens |
 | `NEXT_PUBLIC_API_URL` | Web app only: API address, default `http://localhost:8000` |
@@ -182,7 +186,7 @@ DocuRAG/
 │   │   └── stats.py            system, model, and index statistics
 │   ├── api/
 │   │   └── server.py           FastAPI server (runs as docurag.api:app)
-│   ├── evaluation/             scores retrieval and answers (python -m docurag.evaluation)
+│   ├── evaluation/             scores retrieval and answers; compares chunking settings (sweep)
 │   └── gradio_ui/
 │       └── interface.py        the original Gradio interface
 ├── frontend/                   Next.js web app
@@ -234,7 +238,7 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 </table>
 
 ## Known limitations
-- **Fixed-size chunking.** Chunks are split at ~500 characters regardless of meaning, which can cut sentences awkwardly or separate a table from its header.
+- **Fixed-size chunks.** Chunks end at sentence boundaries but hold about 500 characters, so a long answer can still span two chunks and a table can be separated from its header.
 - **The evaluation set is small.** 24 answerable questions from three documents, scored by matching expected facts: it catches regressions and big differences, not fine-grained ones.
 - **The citation check is word overlap, not understanding.** Heavily paraphrased claims can be flagged, and a claim that passes isn't proven correct.
 - **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement. The same model needed a constrained output format before it could route small talk reliably.

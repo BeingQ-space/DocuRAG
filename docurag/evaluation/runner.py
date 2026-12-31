@@ -17,11 +17,10 @@
 Runs the evaluation set against the live index (and, with answers on, a model),
 then writes a JSON record and a Markdown report.
 
-P.S. File contains 3 sections and 10 functions.
+P.S. File contains 3 sections and 11 functions.
 """
 
 
-import datetime
 import json
 import re
 import subprocess
@@ -233,13 +232,13 @@ def run(path, answers=False, mode="single_pass", top_k=5, llm_kwargs=None, route
     if answers:
         provider, model = rag.describe_active_model(llm_kwargs)
     settings = {
-        "run_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "commit": _git_commit(), "questions_file": str(path), "questions": len(items),
         "answers": answers, "mode": mode if answers else None, "top_k": top_k if answers else None,
         "routing": route if answers and mode == "single_pass" else None,
         "provider": provider if answers else None, "model": model if answers else None,
         "embedding": f"{rag.EMBEDDING_MODEL} ({rag.EMBEDDING_BACKEND})",
-        "chunking": f"{rag.CHUNK_SIZE} characters, {rag.CHUNK_OVERLAP} overlap",
+        "chunking": f"{rag.CHUNK_STRATEGY}, {rag.CHUNK_SIZE} characters, {rag.CHUNK_OVERLAP} overlap"
+                    + (", with headers" if rag.CHUNK_HEADERS else ""),
         "indexed": f"{len(counts)} documents, {sum(counts.values()):,} chunks",
     }
 
@@ -310,7 +309,7 @@ def render_markdown(settings, summary, results):
         c, t = pair
         return f"{c} of {t} ({round(100 * c / t)}%)" if t else "n/a"
 
-    rows = [("Run", settings["run_at"] + (f", commit {settings['commit']}" if settings["commit"] else "")),
+    rows = ([("Commit", settings["commit"])] if settings.get("commit") else []) + [
             ("Questions", f"{settings['questions']} ({summary['skipped']} skipped: document not indexed)")]
     if settings["answers"]:
         rows += [("Model", f"{settings['model']} ({settings['provider']})"),
@@ -376,7 +375,7 @@ def render_markdown(settings, summary, results):
 def write_reports(settings, summary, results, out_dir):
     """
     Saves the run as JSON (for comparing runs) and Markdown (for reading), named
-    by time and model, and refreshes latest.md.
+    by model and a run number (no dates or times), and refreshes latest.md.
 
     Args:
         settings, summary, results: As returned by run().
@@ -389,7 +388,7 @@ def write_reports(settings, summary, results, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     label = re.sub(r"[^A-Za-z0-9.-]+", "-", settings["model"] or "retrieval").strip("-")
-    stem = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{label}"
+    stem = f"{label}-{next_number(out, label):03d}"
     json_path, md_path = out / f"{stem}.json", out / f"{stem}.md"
     json_path.write_text(json.dumps({"settings": settings, "summary": summary, "results": results},
                                     indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -401,6 +400,25 @@ def write_reports(settings, summary, results, out_dir):
 
 
 # FUNCTION 9
+def next_number(folder, prefix):
+    """
+    The next free run number for files named <prefix>-<number>.<extension>.
+
+    Args:
+        folder: The reports folder.
+        prefix: The file-name prefix, e.g. "claude-sonnet-5" or "sweep".
+
+    Returns:
+        One more than the highest number in use (1 if none).
+    """
+
+    pattern = re.compile(re.escape(prefix) + r"-(\d+)\.\w+")
+    numbers = [int(m.group(1)) for p in Path(folder).glob(f"{prefix}-*") if (m := pattern.fullmatch(p.name))]
+
+    return max(numbers, default=0) + 1
+
+
+# FUNCTION 10
 def _git_commit():
     """The current commit's short hash, or None outside a Git checkout."""
 
@@ -411,7 +429,7 @@ def _git_commit():
         return None
 
 
-# FUNCTION 10
+# FUNCTION 11
 def _progress_line(n, total, r):
     """One readable line per finished question."""
 

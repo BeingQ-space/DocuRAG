@@ -32,7 +32,7 @@ export function Settings() {
     const url = URL.createObjectURL(new Blob([backup], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `docurag-chats-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = "docurag-chats-backup.json"; // no date in the name, by design
     a.click();
     URL.revokeObjectURL(url);
     setNote({ text: `Exported ${usage.chats} chat${usage.chats === 1 ? "" : "s"}.` });
