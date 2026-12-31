@@ -27,3 +27,7 @@ Thumbs.db
 # Exported history-based files
 qa_history_*.md
 qa_history_*.txt
+
+# Evaluation runs (keep only the latest report)
+evals/results/*
+!evals/results/latest.md
