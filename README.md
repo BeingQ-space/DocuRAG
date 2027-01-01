@@ -47,11 +47,11 @@ Language models don't know what's in your private documents, and when they don't
 - **Look inside the index.** Browse stored chunks and test retrieval with distance scores.
 - **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
-- **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer.
-- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. An Internet access switch turns off every outside connection, and a live Network view shows each one that happens, down to exactly what was sent. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md).
-- **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse.
+- **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer. Hover the model in the header to see its status: whether a local model is awake (loaded, with its memory and GPU share) or asleep, put it to sleep to free the memory, wake it ahead of a question, or keep it awake longer. Settings > Models & keys manages local models (wake, sleep, remove, download one sized for your Mac, or drop in a GGUF file you already have) and cloud API keys, kept in the macOS Keychain, with show, copy, check, replace, and remove; new chats can start with a model of your choice.
+- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. An Internet access switch turns off every outside connection, and a live Network view shows each one that happens, down to exactly what was sent. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md). The Online or Offline button in the header summarizes it at a glance.
+- **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse. Your own instructions to the model (tone, length, language, audience), added to DocuRAG's or replacing them for Sourced answers.
 - **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default, in your choice of time zone and format), an activity chart (off by default), system details, message times, and document names in charts. A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
-- **Extras.** Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
+- **Extras.** Live progress while answering (waking a sleeping model, searching, reranking, writing), built step by step in the Trace tab too. Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
 
 ## How it works
 
@@ -148,7 +148,7 @@ Tested on macOS with VSCodium.
 ```zsh
 git clone https://github.com/BeingQ-space/DocuRAG.git
 cd DocuRAG
-cp .env.example .env        # add ANTHROPIC_API_KEY, or set USE_OLLAMA=1 for local only
+cp .env.example .env        # optional: ANTHROPIC_API_KEY here, or later in Settings > Models & keys
 uv sync
 (cd frontend && npm ci)
 ```
@@ -195,11 +195,11 @@ Everything is optional except a model: either an API key or Ollama.
 
 | Variable | What it does |
 |---|---|
-| `ANTHROPIC_API_KEY` | Enables Claude (the default provider) |
+| `ANTHROPIC_API_KEY` | Enables Claude (the default provider). Or save it in Settings > Models & keys, which keeps it in the macOS Keychain and uses it instead of this one |
 | `ANTHROPIC_MODEL` | Overrides the default Claude model |
 | `USE_OLLAMA=1` | Makes the local Ollama model the default |
 | `OLLAMA_MODEL` | Default local model: `qwen3.5:9b`; `llama3.2` for machines with 8 GB of memory |
-| `OLLAMA_THINK` | `off` (default) or `on`: whether Ollama models that can think (such as Qwen3.5) reason before answering. Off answers directly, about 24 times faster in a test; on keeps the reasoning out of the answer. Other models are unaffected. |
+| `OLLAMA_THINK` | `off` (default) or `on`: whether Ollama models that can think (such as Qwen3.5) reason before answering. Off answers directly, about 24 times faster in a test; on keeps the reasoning out of the answer. Other models are unaffected. Settings > Models & keys > Let thinking models think overrides it from the app. |
 | `INTERNET` | `on` (default) or `off`: whether DocuRAG may connect outside this machine, until you choose in Settings > Privacy (your choice is saved and takes precedence) |
 | `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY` | Other providers (supported, not personally tested; need their `langchain-*` package) |
 | `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
@@ -221,6 +221,7 @@ Interactive docs at **http://localhost:8000/docs** while the API runs.
 | `GET` | `/health` | Up, and whether anything is indexed |
 | `GET` | `/models` | Providers and models available right now |
 | `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge) |
+| `POST` | `/ask/stream` | The same answer, with each stage reported as it happens (server-sent events) |
 | `GET` | `/documents` | Every file with its index status (`?with_dates=true` adds added, indexed, and modified times) |
 | `POST` | `/documents` | Upload PDFs or images and index them |
 | `POST` | `/documents/{name}/unlock` | Index a password-protected PDF (the password isn't stored) |

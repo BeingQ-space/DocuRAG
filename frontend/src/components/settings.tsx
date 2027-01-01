@@ -6,11 +6,13 @@ import { useTheme } from "next-themes";
 import pkg from "../../package.json";
 import { API_URL, useChat } from "./chat-context";
 import { formatBytes, usageStats } from "./insights";
-import { Panel, Popover, Segmented, SwitchRow } from "./ui-controls";
+import { flash, Panel, Popover, reducedMotion, Segmented, SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
 import { formatWhen, timeZones } from "./dates";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
+import { InstructionsSetting } from "./instructions-setting";
+import { ModelsAndKeys } from "./models-keys";
 
 
 const STORAGE_LIMIT = 5 * 1024 * 1024; // what browsers typically allow per site
@@ -60,6 +62,7 @@ type CacheItem = { key: string; label: string; detail: string; bytes: number | n
 const SECTIONS: [string, string, string][] = [
   ["appearance", "Appearance", "palette"],
   ["answers", "Answers", "answers"],
+  ["models", "Models & keys", "chip"],
   ["privacy", "Privacy", "shield"],
   ["documents", "Documents & index", "folder"],
   ["storage", "Storage & cache", "drive"],
@@ -137,9 +140,11 @@ function JumpMenu({ order }: { order: string[] }) {
     if (prefs.collapsedSections.includes(id)) {
       setPref("collapsedSections", prefs.collapsedSections.filter((x) => x !== id));
     }
-    const reduce =
-      document.documentElement.dataset.motion === "reduce" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    requestAnimationFrame(() => scrollWithin(document.getElementById(`section-${id}`), "start", !reduce));
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`section-${id}`);
+      scrollWithin(el, "start", !reducedMotion());
+      flash(el);
+    });
   }
 
   return (
@@ -419,7 +424,7 @@ export function Settings() {
           </Panel>
     ),
     answers: (
-          <Panel id="answers" title="Answers" icon="answers" subtitle="New chats, memory, and notes under answers">
+          <Panel id="answers" title="Answers" icon="answers" subtitle="New chats, memory, your instructions, and notes under answers">
             <Row label="New chats start in" hint="Sourced answers come only from your files, with citations; Freeform uses the model's own knowledge.">
               <Segmented
                 label="New chats start in"
@@ -454,6 +459,12 @@ export function Settings() {
               onChange={(v) => setPref("showUncitedNotes", v)}
               hint="Lists factual statements in an answer that carry no citation."
             />
+            <InstructionsSetting />
+          </Panel>
+    ),
+    models: (
+          <Panel id="models" title="Models & keys" icon="chip" subtitle="Defaults for new chats, local models, and cloud API keys">
+            <ModelsAndKeys />
           </Panel>
     ),
     privacy: (

@@ -111,7 +111,8 @@ def _extract_text(response):
 # FUNCTION 3
 def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None, 
                         max_iterations: int = MAX_ITERATIONS, with_meta: bool = False,
-                        history=None):
+                        history=None,
+                        instructions=None):
     """
     Runs the tool-calling loop where the model decides when to search and
     when to answer, and may search more than once.
@@ -134,7 +135,8 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
     llm = rag.build_llm(**(llm_kwargs or {}))
     llm_with_tools = llm.bind_tools([search_documents])
 
-    messages = [SystemMessage(content=SYSTEM_PROMPT),
+    system, instructions_used = rag.compose_instructions(SYSTEM_PROMPT, instructions, can_replace=False)
+    messages = [SystemMessage(content=system),
                 *rag.history_messages(history),
                 HumanMessage(content=query)] # initialize conversation history
     trace = [] # to store the execution steps, incl. model and tool calls
@@ -145,9 +147,11 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
 
     # run agent loop until stated limit
     for step in range(1, max_iterations + 1):
+        rag.report("decide", step=step)
         t0 = time.perf_counter()
         response = llm_with_tools.invoke(messages) # get model's response using conv. history
         decide_ms = round((time.perf_counter() - t0) * 1000) # model time for this step
+        rag.report("decide", "done", ms=decide_ms, step=step)
         messages.append(response) 
         responses.append(response) # kept for response_meta
 
@@ -158,7 +162,7 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
             trace.append({"step": step, "type": "final_answer", "ms": decide_ms}) # record that the final answer was produced
             result = (rag.clean_answer(_extract_text(response)), rag.docs_citations(all_docs), all_docs, trace)
                 # answer, citations, docs, and execution trace
-            return (*result, rag.response_meta(responses)) if with_meta else result
+            return (*result, {**rag.response_meta(responses), "instructions": instructions_used}) if with_meta else result
         
         # tool execution: process each tool call
         for position, call in enumerate(tool_calls):
@@ -174,9 +178,12 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
             # handle document-search requests
             if name == "search_documents":
                 k = max(1, min(k, 10)) # limit range 1 through 10
+                rag.report("search", query=q, hybrid=rag.RETRIEVAL == "hybrid", step=step)
                 t0 = time.perf_counter()
                 docs = rag.retrieve_top_k(q, k) # get matching docs
                 entry["ms"] = round((time.perf_counter() - t0) * 1000)
+                rag.report("search", "done", ms=entry["ms"], passages=len(docs), step=step,
+                           files=len({d.metadata.get("source") for d in docs}))
                 seen_before = len(all_docs)
 
                 # check each retrieved doc
@@ -215,5 +222,5 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
                                        range(max(1, len(all_docs) - top_k + 1), len(all_docs) + 1))
     )
     result = (fallback, rag.docs_citations(all_docs), all_docs, trace)
-    return (*result, rag.response_meta(responses)) if with_meta else result
+    return (*result, {**rag.response_meta(responses), "instructions": instructions_used}) if with_meta else result
         # returns fallback, citations, collected docs, and execution trace

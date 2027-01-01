@@ -50,6 +50,7 @@ function RetryButton({ onClick, disabled }: { onClick: () => void; disabled: boo
 }
 import { Markdown, withCitations } from "./markdown";
 import { Collapsible } from "./ui-controls";
+import { LiveProgress } from "./live-progress";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
 
@@ -548,8 +549,8 @@ export function ChatThread() {
         ))}
 
         {loading && (
-          <div className={`max-w-[72%] self-start px-1 text-sm text-muted-foreground ${APPEAR}`}>
-            <span className="animate-pulse motion-reduce:animate-none">Thinking...</span>
+          <div className={`w-full max-w-[72%] self-start ${APPEAR}`}>
+            <LiveProgress />
           </div>
         )}
         <div ref={endRef} />

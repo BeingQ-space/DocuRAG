@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createMemoryStore, createPersistentStore, type SaveStatus } from "./chat-store";
 import { checkCitations, uncitedStatements, type CitationCheck } from "./citation-check";
+import { applyStage, readAnswerStream, StreamError, type ProgressStep } from "./progress";
 
 export type Citation = { index: number; label: string };
 export type Passage = {
@@ -51,6 +52,7 @@ export type AnswerMeta = {
 };
 
 export type AskResult = {
+  instructions?: string | null; // whose instructions the model got: "default", "added", "replaced"
   question: string;
   answer: string;
   mode: string;
@@ -160,6 +162,7 @@ type ChatState = {
   messages: Message[];
   lastResult: AskResult | null;
   loading: boolean; // the shown path is waiting for an answer
+  progress: ProgressStep[]; // the stages of that answer so far
   busy: boolean; // any chat is waiting (one request at a time)
   newChat: () => void;
   selectChat: (id: string) => void;
@@ -186,6 +189,7 @@ type ChatState = {
   inspectCitation: (versionId: string, index: number) => void;
   clearInspect: () => void;
   providers: ProviderInfo[] | null;
+  reloadModels: () => void; // after a model is added or removed
   modelsError: boolean;
   selection: Selection | null;
   setSelection: (value: Selection) => void;
@@ -474,6 +478,10 @@ export type Settings = {
   recentSections: string[]; // Settings sections, most recently changed first (names only, no times)
   railSplit: boolean; // Activity panel split into two halves
   railLowerTab: RailTab; // the lower half's tab when split
+  instructionsMode: "off" | "add" | "replace"; // your own instructions (Settings > Answers)
+  instructionsText: string;
+  defaultModel: Selection | null; // the model new chats start with; null: the one used last
+  think: boolean; // let thinking models (e.g. Qwen3.5) think before answering; slower
 };
 
 const DEFAULT_CHATS: SavedChats = {
@@ -511,6 +519,10 @@ const DEFAULT_SETTINGS: Settings = {
   recentSections: [],
   railSplit: false,
   railLowerTab: "Citations",
+  instructionsMode: "off",
+  instructionsText: "",
+  defaultModel: null,
+  think: false,
 };
 
 // Answers still pending when the page closed can never arrive; say so.
@@ -611,6 +623,13 @@ export function reviveSettings(raw: unknown): Settings | null {
       : [],
     railSplit: bool(r.railSplit, DEFAULT_SETTINGS.railSplit),
     railLowerTab: r.railLowerTab === "Trace" || r.railLowerTab === "Backend" || r.railLowerTab === "Controls" ? r.railLowerTab : "Citations",
+    instructionsMode: r.instructionsMode === "add" || r.instructionsMode === "replace" ? r.instructionsMode : "off",
+    instructionsText: typeof r.instructionsText === "string" ? r.instructionsText.slice(0, 4000) : "",
+    defaultModel:
+      r.defaultModel && typeof r.defaultModel.provider === "string" && typeof r.defaultModel.model === "string"
+        ? { provider: r.defaultModel.provider, model: r.defaultModel.model }
+        : null,
+    think: bool(r.think, DEFAULT_SETTINGS.think),
   };
 }
 
@@ -650,9 +669,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const { conversations, activeId } = saved;
   const { selection, agentic, topK, renderMarkdown, memory } = settings;
   const [pending, setPending] = useState<{ chatId: string; versionId: string } | null>(null);
+  const [progress, setProgress] = useState<ProgressStep[]>([]); // stages of the answer being made (not saved)
   const [railTab, setRailTab] = useState<RailTab>("Trace");
   const [inspected, setInspected] = useState<Inspected | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
+  const [modelsVersion, setModelsVersion] = useState(0); // bump to reload the model list
   const [modelsError, setModelsError] = useState(false);
   const [focus, setFocus] = useState<Focus | null>(null);
   const nonce = useRef(1);
@@ -690,7 +711,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [modelsVersion]);
 
   const active = conversations.find((c) => c.id === activeId) ?? conversations[0];
   const messages = pathMessages(active.root);
@@ -700,6 +721,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }
 
   function newChat() {
+    // New chats start with the default model, if one is chosen and available.
+    if (settings.defaultModel && providers && isUsable(settings.defaultModel, providers)) setSetting("selection", settings.defaultModel);
     if (!active.root) return; // already on an empty chat
     const id = makeId("chat");
     const freeform = settings.newChatFreeform;
@@ -742,6 +765,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // the user switches chats or versions while waiting.
   async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[], freeform: boolean) {
     setPending({ chatId, versionId });
+    setProgress([]);
     const controller = new AbortController();
     abort.current = controller;
     const started = performance.now();
@@ -749,7 +773,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       updateRoot(chatId, (r) => updateVersion(r, versionId, (v) => ({ ...v, reply, result, answeredAt: Date.now() })));
 
     try {
-      const res = await fetch(`${API_URL}/ask`, {
+      const res = await fetch(`${API_URL}/ask/stream`, {
         signal: controller.signal,
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -760,6 +784,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           ...(selection ?? {}),
           history,
           route: settings.smallTalk,
+          think: settings.think,
+          ...(settings.instructionsMode !== "off" && settings.instructionsText.trim()
+            ? { instructions: { mode: settings.instructionsMode, text: settings.instructionsText } }
+            : {}),
         }),
       });
 
@@ -768,7 +796,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const data = await res.json();
+      // Each stage as it happens, then the answer (the same fields as /ask).
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data: any = await readAnswerStream(res, (e) => setProgress((steps) => applyStage(steps, e, performance.now())));
       const cited = citedIndices(data.answer);
       const citations: Citation[] = data.citations ?? [];
       const meta: AnswerMeta = {
@@ -806,14 +836,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           historyTurns: history.length,
           citationCheck,
           plannerReply: data.planner_reply ?? null,
+          instructions: data.instructions ?? null,
           timings: data.timings ?? null,
         }
       );
-    } catch {
+    } catch (e) {
       setReply(
         controller.signal.aborted
           ? { role: "error", content: "You stopped this answer." }
-          : { role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` }
+          : e instanceof StreamError
+            ? { role: "error", content: e.message }
+            : { role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` }
       );
     } finally {
       if (abort.current === controller) abort.current = null;
@@ -904,6 +937,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         lastResult: latestResult(active.root),
         loading:
           pending?.chatId === active.id && messages.some((m) => m.versionId === pending.versionId),
+        progress,
         busy: pending !== null,
         newChat,
         selectChat: setActiveId,
@@ -940,6 +974,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         modelsError,
         selection,
         setSelection: (v) => setSetting("selection", v),
+        reloadModels: () => setModelsVersion((v) => v + 1),
         agentic,
         setAgentic: (v) => setSetting("agentic", v),
         topK,

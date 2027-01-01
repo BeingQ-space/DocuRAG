@@ -135,6 +135,36 @@ html[data-motion="reduce"] *::after {
   scroll-behavior: auto !important;
 }
 
+/* Menus that open from the header: a blurred panel inside the blurred header
+   can't blur the page behind it (the header is its backdrop), so these are
+   solid instead, for legibility. */
+.menu-solid {
+  background-color: rgb(var(--panel));
+}
+
+/* A card reached through a link or the Sections menu: a ring pulses out once so
+   the eye finds it. With reduced motion it's a steady outline for the same time. */
+@keyframes arrival-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); }
+  35% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 40%, transparent); }
+  100% { box-shadow: 0 0 0 8px transparent; }
+}
+.arrival {
+  animation: arrival-ring 1.6s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .arrival {
+    animation: none;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+html[data-motion="reduce"] .arrival {
+  animation: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Hover feedback for every clickable control, selected ones included, by kind.
    Outside the layers so it applies over the plain color utilities. */
 :is(button, a, [role="button"]).glass:not(:disabled):hover {
