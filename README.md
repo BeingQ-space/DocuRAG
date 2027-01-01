@@ -78,12 +78,12 @@ The engine (`docurag/core`) has no web code: the FastAPI server and the Gradio U
 The same engine over HTTP, recorded with Claude Sonnet 5 (each answer names its model). The demo is a [VHS](https://github.com/charmbracelet/vhs) script; re-record it with `vhs docs/demo.tape` while the API is running.
 
 ## Evaluation
-`evals/questions.jsonl` holds 30 questions: 24 with known answers and every page that states them, 3 the documents can't answer, and 3 small-talk messages. One command scores DocuRAG against them and writes a report to `evals/results/latest.md`.
+`evals/questions.jsonl` holds 36 questions: 30 with known answers and every page that states them (6 of them hinge on exact terms like form numbers, where keyword search matters), 3 the documents can't answer, and 3 small-talk messages. One command scores DocuRAG against them and writes a report to `evals/results/latest.md`.
 
 ```zsh
 uv run python -m docurag.evaluation                      # retrieval only: no model calls, about a minute
 uv run python -m docurag.evaluation --answers            # also score answers with the default model
-uv run python -m docurag.evaluation --answers --provider ollama --model llama3.2:latest
+uv run python -m docurag.evaluation --answers --provider ollama --model qwen3.5:9b
 ```
 
 | Measures | |
@@ -103,9 +103,34 @@ Latest results (Claude Sonnet 5, single-pass, top 5 passages; full report in [ev
 | Routing (small talk skips search) | 30 of 30 |
 | Average time per answer | 2.4 s |
 
+Local models through Ollama, with the same retrieval (meaning and keywords, reranked with bge-reranker-base; reports in [evals/results](evals/results)):
+
+| | Llama 3.2 (3B) | Qwen3.5 9B |
+|---|---|---|
+| Correct (every expected fact) | 30 of 30 | 30 of 30 |
+| Cites an expected page | 16 of 30 (53%) | 27 of 30 (90%) |
+| Declines what the documents can't answer | 2 of 3 | 3 of 3 |
+| Cited sentences supported | 23 of 23 | 74 of 75 (99%) |
+| Time per answer | 4.7 s | 9.7 s |
+
+Both get the facts; Qwen grounds them, pointing to the right page and declining instead of guessing, at about twice the time and a 7.6 GB download. Qwen3.5 can think before answering, which made answers about 24 times slower in a test, so DocuRAG turns thinking off by default (`OLLAMA_THINK`).
+
 Sentence-aware chunking, picked by the chunking sweep ([evals/results/sweep-latest.md](evals/results/sweep-latest.md)), raised answer retrieval from 83% to 92% and correct answers from 88% to 92%, and removed all three wrong "I don't know" answers. The two remaining misses are incomplete rather than wrong: each answer left out a fact from a neighboring passage that wasn't retrieved.
 
 To compare chunking settings before changing them, `uv run python -m docurag.evaluation.sweep` builds a temporary index per setting from your PDFs, scores retrieval for each (no model calls), and writes a table to `evals/results/sweep-latest.md`. Your real index isn't touched.
+
+Search by meaning and keywords became the default after the retrieval comparison (MiniLM embeddings, 30 answerable questions):
+
+| Search | Answer in top 5 | Answer MRR@10 | Exact-term questions in top 5 | Time per question |
+|---|---|---|---|---|
+| Meaning only | 24 of 30 | 0.682 | 2 of 6 | 11 ms |
+| Meaning and keywords (default) | 24 of 30 | 0.772 | 3 of 6 | 20 ms |
+| + jina-reranker-v1-tiny-en | 25 of 30 | 0.745 | 5 of 6 | 221 ms |
+| + bge-reranker-base | 28 of 30 | 0.802 | 6 of 6 | 1,772 ms |
+
+Keyword search ranks answers higher at almost no cost. The larger reranker finds the most answers, but adds about 1.8 s per question on a laptop CPU and needs about 1.1 GB, so it stays optional (`RERANKER` in `.env`).
+
+To compare embedding models and search modes the same way, `uv run python -m docurag.evaluation.compare` builds a temporary index per embedding model and scores search by meaning, by meaning and keywords, and with each reranker, including the questions that hinge on exact terms, in `evals/results/compare-latest.md`. The first run downloads the models (about 3 GB in all, so check your free space); a model that won't fit is skipped and the report covers whatever finished. Settings > Storage & cache can remove the ones you don't keep. EmbeddingGemma currently fails to load in fastembed's download layout with the onnxruntime DocuRAG uses (its weights sit in a separate file that onnxruntime refuses to follow), so the comparison records it as failed and moves on.
 
 Questions whose documents aren't indexed are skipped and reported. See [evals/README.md](evals/README.md) to add questions.
 
@@ -114,7 +139,7 @@ Questions whose documents aren't indexed are skipped and reported. See [evals/RE
 ### You'll need
 - **[uv](https://docs.astral.sh/uv/)**, which installs Python 3.14 for you (pinned in `.python-version`; onnxruntime has no 3.15 build yet)
 - **Node.js 22** for the web app
-- **[Ollama](https://ollama.com)** for fully local answers (`ollama pull llama3.2`), or an Anthropic API key
+- **[Ollama](https://ollama.com)** for fully local answers (`ollama pull qwen3.5:9b`, about 7.6 GB, best with 16 GB of memory; `llama3.2` on 8 GB machines), or an Anthropic API key
 - *Optional:* Docker
 
 Tested on macOS with VSCodium.
@@ -163,10 +188,12 @@ Everything is optional except a model: either an API key or Ollama.
 | `ANTHROPIC_API_KEY` | Enables Claude (the default provider) |
 | `ANTHROPIC_MODEL` | Overrides the default Claude model |
 | `USE_OLLAMA=1` | Makes the local Ollama model the default |
-| `OLLAMA_MODEL` | Default local model, e.g. `llama3.2` |
+| `OLLAMA_MODEL` | Default local model: `qwen3.5:9b`; `llama3.2` for machines with 8 GB of memory |
+| `OLLAMA_THINK` | `off` (default) or `on`: whether Ollama models that can think (such as Qwen3.5) reason before answering. Off answers directly, about 24 times faster in a test; on keeps the reasoning out of the answer. Other models are unaffected. |
 | `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY` | Other providers (supported, not personally tested; need their `langchain-*` package) |
 | `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
-| `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2` |
+| `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2`; larger options include `google/embeddinggemma-300m` and `Qwen/Qwen3-Embedding-0.6B-Q`. Changing it rebuilds the index automatically. |
+| `RETRIEVAL`, `RERANKER`, `RETRIEVAL_CANDIDATES` | Search: `hybrid` (meaning and keywords, merged by rank fusion; the default) or `dense` (meaning only); an optional local reranker, `BAAI/bge-reranker-base` for the best ranking or `jinaai/jina-reranker-v1-tiny-en` for speed; candidates gathered before merging or reranking (default 20). |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `CHUNK_HEADERS` | How PDFs are split: `lines` or `sentences`, characters per chunk, overlap, and `1` to start each chunk with its document and page. Defaults: `sentences`, 500, 50, off (the best setting in the chunking sweep). Changing them rebuilds the index automatically. |
 | `OCR`, `OCR_MIN_CHARS` | `auto` (default) reads images, and PDF pages with fewer than `OCR_MIN_CHARS` (40) characters of text, with offline OCR; `off` skips them. Rebuild the index after changing. |
 | `DEMO_MODE=1` | Gradio UI seeds and indexes the PDFs in `demo_docs/` |
@@ -210,7 +237,7 @@ DocuRAG/
 │   │   └── stats.py            system, model, and index statistics
 │   ├── api/
 │   │   └── server.py           FastAPI server (runs as docurag.api:app)
-│   ├── evaluation/             scores retrieval and answers; compares chunking settings (sweep)
+│   ├── evaluation/             scores retrieval and answers; compares chunking (sweep), embeddings and search (compare)
 │   └── gradio_ui/
 │       └── interface.py        the original Gradio interface
 ├── frontend/                   Next.js web app
@@ -264,9 +291,9 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 
 ## Known limitations
 - **Fixed-size chunks.** Chunks end at sentence boundaries but hold about 500 characters, so a long answer can still span two chunks and a table can be separated from its header.
-- **The evaluation set is small.** 24 answerable questions from three documents, scored by matching expected facts: it catches regressions and big differences, not fine-grained ones.
+- **The evaluation set is small.** 30 answerable questions from three documents, scored by matching expected facts: it catches regressions and big differences, not fine-grained ones.
 - **The citation check is word overlap, not understanding.** Heavily paraphrased claims can be flagged, and a claim that passes isn't proven correct.
-- **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement. The same model needed a constrained output format before it could route small talk reliably.
+- **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. In the evaluation, both Llama 3.2 (3B) and Qwen3.5 9B stated every expected fact, but Llama cited the expected page for only 16 of 30 questions (Qwen: 27) and answered a question the documents can't answer. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement. The same model needed a constrained output format before it could route small talk reliably.
 - **Chats live in one browser.** They're saved in the browser's local storage (about 5 MB) and aren't synced; use Settings to export a backup or move them to another browser.
 - **Stop is client-side.** It cancels the request in the browser, but the server finishes generating that answer in the background.
 - **Uploads index inside the request.** Large PDFs can take a while, with no progress bar.

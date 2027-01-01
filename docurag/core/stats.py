@@ -167,6 +167,8 @@ def index_stats():
         "chunk_overlap": rag.CHUNK_OVERLAP,
         "chunk_strategy": rag.CHUNK_STRATEGY,
         "chunk_headers": rag.CHUNK_HEADERS,
+        "retrieval": rag.RETRIEVAL,
+        "reranker": rag.RERANKER,
         "ocr_available": rag.ocr_available(),
         "ocr_mode": rag.OCR_MODE,
     }

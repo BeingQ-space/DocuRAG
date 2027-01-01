@@ -4,7 +4,15 @@ import { useEffect, useState, type ReactNode } from "react";
 import { scrollWithin } from "./scroll";
 import { SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
-import { PROVIDER_LABEL, useChat, type AskResult, type RailTab } from "./chat-context";
+import { PROVIDER_LABEL, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
+
+// How the passages were found, for the Trace title: " by meaning and keywords, reranked".
+function searchHow(passages: Passage[]): string {
+  const hybrid = passages.some((p) => p.found_by != null);
+  const reranked = passages.some((p) => p.rerank_score != null);
+  if (!hybrid && !reranked) return "";
+  return ` by ${hybrid ? "meaning and keywords" : "meaning"}${reranked ? ", reranked" : ""}`;
+}
 
 const TABS: RailTab[] = ["Trace", "Citations", "Backend", "Controls"];
 
@@ -227,7 +235,7 @@ function buildSteps(r: AskResult): Step[] {
     } else if (r.meta.route !== "chat") {
       steps.push({
         kind: "search",
-        title: `Searched your files: ${r.passages.length} passages from ${files} file${files === 1 ? "" : "s"}`,
+        title: `Searched your files${searchHow(r.passages)}: ${r.passages.length} passages from ${files} file${files === 1 ? "" : "s"}`,
         detail: <PassageChips result={r} />,
         ms: t.retrieve_ms,
       });
@@ -381,7 +389,7 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
                         >
                           {p.index}
                         </span>
-                        <span className="tabular-nums text-muted-foreground">p. {p.page}</span>
+                        <span className="whitespace-nowrap tabular-nums text-muted-foreground">p. {p.page}</span>
                         {p.distance != null && (
                           <span className="flex items-center gap-1.5" title={`Distance ${p.distance.toFixed(3)} (lower is closer)`}>
                             <span className="h-1.5 w-12 rounded-full bg-muted-foreground/15" aria-hidden="true">
@@ -392,12 +400,26 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
                         )}
                         <span className="ml-auto flex items-center gap-1">
                           {weak && <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">weak</span>}
+                          {(p.found_by === "keywords" || p.found_by === "both") && (
+                            <span
+                              title={p.found_by === "both" ? "Found by keyword and meaning search" : "Found by keyword search only"}
+                              className="rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
+                            >
+                              keywords
+                            </span>
+                          )}
                           {p.ocr && <span className="rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">OCR</span>}
                           <span className={`text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${isOpen ? "rotate-180" : ""}`}>
                             <Icon name="chevron" size={12} />
                           </span>
                         </span>
                       </button>
+                      {isOpen && (p.rerank_score != null || p.found_by) && (
+                        <p className="px-2 pt-0.5 text-[11px] text-muted-foreground">
+                          {p.rerank_score != null && <span title="Reranker score (higher is closer)">Reranker score {p.rerank_score.toFixed(2)}. </span>}
+                          {p.found_by && `Found by ${p.found_by === "both" ? "keyword and meaning" : p.found_by === "keywords" ? "keyword" : "meaning"} search.`}
+                        </p>
+                      )}
                       {isOpen && <p className="whitespace-pre-wrap px-2 pb-2.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">{p.text}</p>}
                     </li>
                   );

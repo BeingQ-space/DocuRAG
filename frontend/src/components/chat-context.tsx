@@ -20,6 +20,8 @@ export type Passage = {
   text: string;
   distance?: number | null; // similarity distance from the question (lower = closer)
   ocr?: boolean; // read with OCR (a scanned page or an image)
+  found_by?: "meaning" | "keywords" | "both" | null; // hybrid search: how it was found
+  rerank_score?: number | null; // reranker relevance (higher = closer)
 };
 export type TraceStep = {
   step: number;

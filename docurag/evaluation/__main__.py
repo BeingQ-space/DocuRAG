@@ -54,7 +54,7 @@ def parse_args(argv=None):
     p.add_argument("--mode", choices=["single_pass", "agentic"], default="single_pass")
     p.add_argument("--top-k", type=int, default=5, help="passages per search when answering (default 5)")
     p.add_argument("--provider", help="e.g. anthropic or ollama (default: the app's default)")
-    p.add_argument("--model", help="e.g. claude-sonnet-5 or llama3.2:latest")
+    p.add_argument("--model", help="e.g. claude-sonnet-5 or qwen3.5:9b")
     p.add_argument("--no-route", action="store_true", help="turn off small-talk routing (single-pass)")
     p.add_argument("--ids", help="comma-separated question ids to run")
     p.add_argument("--limit", type=int, help="run only the first N questions")

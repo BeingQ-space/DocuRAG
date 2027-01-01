@@ -96,6 +96,8 @@ class Passage(BaseModel):
     text: str
     distance: Optional[float] = None # similarity distance from the question (lower = closer)
     ocr: bool = False                # read with OCR (a scanned page or an image)
+    found_by: Optional[str] = None   # hybrid search: "meaning", "keywords", or "both"
+    rerank_score: Optional[float] = None # reranker relevance (higher = closer), when a reranker is set
 
 
 # CLASS 5
@@ -197,6 +199,8 @@ def _to_passages(docs):
             text=(d.page_content or "").strip(),
             distance=d.metadata.get("distance"),
             ocr=bool(d.metadata.get("ocr")),
+            found_by=d.metadata.get("found_by"),
+            rerank_score=d.metadata.get("rerank_score"),
         )
         for i, d in enumerate(docs)
     ]

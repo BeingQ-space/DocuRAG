@@ -9,6 +9,7 @@ import { formatBytes, usageStats } from "./insights";
 import { Panel, Segmented, SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
 import { formatWhen, timeZones } from "./dates";
+import { searchLabel } from "./insights";
 
 
 const STORAGE_LIMIT = 5 * 1024 * 1024; // what browsers typically allow per site
@@ -26,6 +27,8 @@ type IndexInfo = {
   chunk_overlap: number;
   chunk_strategy?: string;
   chunk_headers?: boolean;
+  retrieval?: string;
+  reranker?: string;
   ocr_available?: boolean;
   ocr_mode?: string;
 };
@@ -467,11 +470,13 @@ export function Settings() {
             <dd className="font-semibold">{chunking}</dd>
             <dt className="text-muted-foreground">Embeddings</dt>
             <dd className="break-words font-semibold">{index ? `${index.embedding_model} (${index.embedding_backend})` : "..."}</dd>
+            <dt className="text-muted-foreground">Search</dt>
+            <dd className="break-words font-semibold">{index ? searchLabel(index.retrieval, index.reranker) : "..."}</dd>
             <dt className="text-muted-foreground">OCR</dt>
             <dd className="font-semibold">{ocr}</dd>
           </dl>
           <p className="text-xs text-muted-foreground">
-            Chunking and OCR are set in the .env file; changing chunking rebuilds the index automatically. Rebuild after changing OCR.
+            Chunking, embeddings, search, and OCR are set in the .env file; changing chunking or the embedding model rebuilds the index automatically. Rebuild after changing OCR.
           </p>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={!!indexBusy || api !== "ok"} onClick={() => void indexAction("ingest")} className={button}>
