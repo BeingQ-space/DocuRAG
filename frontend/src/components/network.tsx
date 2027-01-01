@@ -18,7 +18,7 @@ export type NetEvent = {
   address: string | null;
   port: number | null;
   purpose: string | null;
-  detail: { messages?: Message[]; from?: string; path?: string } | null;
+  detail: { messages?: Message[]; from?: string; path?: string; instructions?: string } | null;
   size: number | null;
 };
 type OutsideNow = { address: string; host: string | null; what: string | null; state: string; logged: boolean };
@@ -296,7 +296,7 @@ function eventLook(e: NetEvent): { icon: string; tone: string; title: string } {
 
 // DocuRAG's own instructions to the model: closed by default (the same for every
 // request, and not about your data), opened on demand.
-function Instructions({ m }: { m: Message }) {
+function Instructions({ m, whose }: { m: Message; whose?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="rounded-lg border border-dashed border-muted-foreground/25 bg-muted-foreground/5">
@@ -307,7 +307,9 @@ function Instructions({ m }: { m: Message }) {
         className="flex w-full items-center gap-2 px-2.5 py-2 text-left text-[11px] font-semibold text-muted-foreground hover:text-foreground"
       >
         <Icon name="lock" size={12} />
-        <span className="flex-1">DocuRAG&rsquo;s instructions to the model, {m.text.length.toLocaleString()} characters</span>
+        <span className="flex-1">
+          {whose === "replaced" ? "Your instructions to the model" : whose === "added" ? "DocuRAG\u2019s instructions, plus yours" : "DocuRAG\u2019s instructions to the model"}, {m.text.length.toLocaleString()} characters
+        </span>
         <span className={`transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}>
           <Icon name="chevron" size={12} />
         </span>
@@ -466,7 +468,7 @@ function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
         <div className="flex flex-col gap-2 px-2.5 pb-3">
           {e.detail?.messages?.map((m, i) =>
             m.role === "system" ? (
-              <Instructions key={i} m={m} />
+              <Instructions key={i} m={m} whose={e.detail?.instructions} />
             ) : (
               <div key={i} className="well rounded-lg p-2.5">
                 <p className="mb-1 text-[11px] font-semibold text-muted-foreground">{m.role === "human" ? "You (and the passages)" : m.role === "ai" ? "Earlier answer" : m.role}</p>

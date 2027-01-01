@@ -27,7 +27,7 @@ Code with its own network stack (such as the Rust downloader some Hugging Face
 versions use) isn't seen by a Python-level guard; the operating system's view
 of this process's connections (os_view) shows those too.
 
-P.S. File contains 3 sections, 1 class, and 18 functions.
+P.S. File contains 3 sections, 1 class, and 19 functions.
 """
 
 
@@ -66,6 +66,7 @@ _lock = threading.Lock()
 _ids = itertools.count(1)
 _names = {}                                     # address -> host name it was looked up as
 _purpose = contextvars.ContextVar("docurag_network_purpose", default=None)
+_tags = contextvars.ContextVar("docurag_request_tags", default=None)        # facts added to logged requests
 _real = {}
 
 
@@ -187,6 +188,18 @@ def events(limit=200):
 
 
 # FUNCTION 8
+@contextlib.contextmanager
+def tagged(**tags):
+    """Adds facts to the requests logged inside the block (e.g. whose instructions were sent)."""
+
+    token = _tags.set({**(_tags.get() or {}), **tags})
+    try:
+        yield
+    finally:
+        _tags.reset(token)
+
+
+# FUNCTION 9
 def clear():
     """Empties the log (the Internet access setting stays as it is)."""
 
@@ -194,7 +207,7 @@ def clear():
         _events.clear()
 
 
-# FUNCTION 9
+# FUNCTION 10
 @contextlib.contextmanager
 def purpose(label):
     """Labels the connections made inside the block ("Downloading model X")."""
@@ -226,12 +239,12 @@ class RequestLog(BaseCallbackHandler):
             kept.append({"role": p["role"], "text": p["text"][:room], "cut": len(p["text"]) > room})
             shown += min(len(p["text"]), room)
         record("request", "allowed" if internet_allowed() else "blocked", host=self.provider,
-               purpose=f"Sent to {self.provider}, {self.model}", detail={"messages": kept}, size=total)
+               purpose=f"Sent to {self.provider}, {self.model}", detail={"messages": kept, **(_tags.get() or {})}, size=total)
 
 
 ########################################################################
 # ___ SECTION 3: THE GUARD ___
-# FUNCTION 10
+# FUNCTION 11
 def _refuse(host, port, kind):
     """Logs a refused connection or lookup and returns the error to raise."""
 
@@ -239,7 +252,7 @@ def _refuse(host, port, kind):
     return PermissionError(errno.EACCES, f"Internet access is off in DocuRAG (refused {host}:{port})")
 
 
-# FUNCTION 11
+# FUNCTION 12
 def _target(address):
     """The host and port a socket address points at, or (None, None) for local sockets."""
 
@@ -249,7 +262,7 @@ def _target(address):
     return None, None
 
 
-# FUNCTION 12
+# FUNCTION 13
 def _connect(sock, address):
     host, port = _target(address)
     if host is not None and not is_local(host):
@@ -260,7 +273,7 @@ def _connect(sock, address):
     return _real["connect"](sock, address)
 
 
-# FUNCTION 13
+# FUNCTION 14
 def _connect_ex(sock, address):
     host, port = _target(address)
     if host is not None and not is_local(host):
@@ -272,7 +285,7 @@ def _connect_ex(sock, address):
     return _real["connect_ex"](sock, address)
 
 
-# FUNCTION 14
+# FUNCTION 15
 def _getaddrinfo(host, port, *args, **kwargs):
     name = host.decode() if isinstance(host, bytes) else host
     if name is not None and not is_local(name):
@@ -294,7 +307,7 @@ def _getaddrinfo(host, port, *args, **kwargs):
     return _real["getaddrinfo"](host, port, *args, **kwargs)
 
 
-# FUNCTION 15
+# FUNCTION 16
 def install():
     """Puts the guard in place for this process (once) and applies the saved setting."""
 
@@ -309,14 +322,14 @@ def install():
     _apply_offline_env()
 
 
-# FUNCTION 16
+# FUNCTION 17
 def installed():
     """Whether the guard is in place in this process."""
 
     return _state["installed"] and socket.socket.connect is _connect
 
 
-# FUNCTION 17
+# FUNCTION 18
 def os_view():
     """
     What the operating system reports for this process right now, independent of
@@ -344,7 +357,7 @@ def os_view():
     return {"listening": listening, "outside": outside}
 
 
-# FUNCTION 18
+# FUNCTION 19
 def summary():
     """Counts for the header indicator and the Network view."""
 

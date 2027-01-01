@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 14 classes, and 32 functions.
+P.S. File contains 3 sections, 16 classes, and 33 functions.
 """
 
 
@@ -55,8 +55,18 @@ class HistoryTurn(BaseModel):
 
 
 # CLASS 2
+# CLASS 3
+class Instructions(BaseModel):
+    """The user's own instructions (Settings > Answers): added to DocuRAG's, or replacing them."""
+
+    mode: Literal["add", "replace"] = "add"
+    text: str = Field("", max_length=4000)
+
+
+# CLASS 4
 class AskRequest(BaseModel):
     """Body for POST/ask."""
+    instructions: Optional[Instructions] = None # the user's own, from Settings > Answers
 
     question: str = Field(..., min_length=1, description="The question to answer.")
     top_k: int = Field(5, ge=1, le=10, description="Passages to retrieve.")
@@ -85,7 +95,7 @@ class AskRequest(BaseModel):
         )
 
 
-# CLASS 3
+# CLASS 5
 class Citation(BaseModel):
     """One numbered source reference."""
 
@@ -93,7 +103,7 @@ class Citation(BaseModel):
     label: str
 
 
-# CLASS 4
+# CLASS 6
 class Passage(BaseModel):
     """One retrieved passage with its provennace."""
 
@@ -107,7 +117,7 @@ class Passage(BaseModel):
     rerank_score: Optional[float] = None # reranker relevance (higher = closer), when a reranker is set
 
 
-# CLASS 5
+# CLASS 7
 class TraceStep(BaseModel):
     """One decision the agent made."""
 
@@ -122,7 +132,7 @@ class TraceStep(BaseModel):
     new: Optional[int] = None        # of those, passages not seen in earlier searches
 
 
-# CLASS 6
+# CLASS 8
 class AskResponse(BaseModel):
     """Body returned by POST /ask."""
 
@@ -140,25 +150,26 @@ class AskResponse(BaseModel):
     search_query: Optional[str] = None # single-pass follow-ups: the rewritten search query
     route: Optional[str] = None # single-pass with routing: "chat" (no search) or "search"
     planner_reply: Optional[str] = None # the routing planner's raw reply, for transparency
+    instructions: Optional[str] = None # "default", "added", or "replaced"
     timings: Optional[Dict[str, int]] = None # milliseconds per stage: route, rewrite, retrieve, generate
 
 
 
-# CLASS 7
+# CLASS 9
 class UnlockRequest(BaseModel):
     """Body for POST /documents/{name}/unlock. The password is used once, never stored."""
 
     password: str = Field(..., min_length=1)
 
 
-# CLASS 8
+# CLASS 10
 class CacheClearRequest(BaseModel):
     """Body for POST /cache/clear."""
 
     items: List[str] = Field(..., min_length=1, description="Caches to clear, by key from GET /cache.")
 
 
-# CLASS 9
+# CLASS 11
 class ProtectRequest(BaseModel):
     """Body for the protect endpoints. Passwords are used once, never stored or logged."""
 
@@ -166,7 +177,7 @@ class ProtectRequest(BaseModel):
     current_password: Optional[str] = Field(None, max_length=128) # needed if the PDF already has one
 
 
-# CLASS 10
+# CLASS 12
 class ExportMessage(BaseModel):
     """One message of a chat being exported."""
 
@@ -177,7 +188,7 @@ class ExportMessage(BaseModel):
     freeform: bool = False          # answered in Freeform mode
 
 
-# CLASS 11
+# CLASS 13
 class ExportRequest(BaseModel):
     """Body for POST /export/pdf: the chat as shown on screen."""
 
@@ -292,7 +303,7 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1", "::1", "[::1]"] + [
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 
-# CLASS 12
+# CLASS 14
 class IncomingLog:
     """ASGI middleware: records requests refused for a foreign host name, and requests from other addresses."""
 
@@ -395,21 +406,24 @@ def _answer(req: AskRequest) -> "AskResponse":
 
     history = [(t.question, f"{rag.GENERAL_LABEL} {t.answer}" if t.freeform else t.answer) for t in req.history]
 
+    mine = req.instructions.model_dump() if req.instructions and req.instructions.text.strip() else None
+    used = "default" if not mine else ("replaced" if mine["mode"] == "replace" and req.mode == "single_pass" else "added")
     try:
-        if req.mode == "freeform":
-            answer, citations, docs, meta = rag.freeform_answer(
-                req.question, _llm_kwargs(req), with_meta=True, history=history)
-            trace = []
-        elif req.mode == "agentic":
-            answer, citations, docs, trace, meta = agent.answer_with_agent(
-                req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history
-            )
-        else:
-            answer, citations, docs, meta = rag.answer_with_citations(
-                req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history,
-                route=req.route,
-            )
-            trace = []
+        with network.tagged(instructions=used):
+            if req.mode == "freeform":
+                answer, citations, docs, meta = rag.freeform_answer(
+                    req.question, _llm_kwargs(req), with_meta=True, history=history, instructions=mine)
+                trace = []
+            elif req.mode == "agentic":
+                answer, citations, docs, trace, meta = agent.answer_with_agent(
+                    req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history, instructions=mine
+                )
+            else:
+                answer, citations, docs, meta = rag.answer_with_citations(
+                    req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history,
+                    route=req.route, instructions=mine,
+                )
+                trace = []
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Answering failed: {e}")
             # convert an internal exception into a proper HTTP error
@@ -805,7 +819,7 @@ def export_pdf(req: ExportRequest):
                     headers={"Content-Disposition": "attachment; filename=\"docurag-chat.pdf\""})
 
 
-# CLASS 13
+# CLASS 15
 class NetworkSetting(BaseModel):
     """Body for PUT /network."""
 
@@ -844,7 +858,7 @@ def clear_network_log():
     return get_network()
 
 
-# CLASS 14
+# CLASS 16
 class OllamaModel(BaseModel):
     """Body for loading or unloading an Ollama model, or choosing how long it stays loaded."""
 
@@ -958,3 +972,11 @@ def _wake_if_asleep(req: AskRequest):
             rag.report("wake", "done", ms=round((time.perf_counter() - t0) * 1000), model=model)
     except Exception:
         pass                                                 # answering loads it anyway
+
+
+# FUNCTION 33
+@app.get("/instructions/default")
+def default_instructions():
+    """DocuRAG's own instructions for answers, to start your own from (Settings > Answers)."""
+
+    return {"sourced": rag.SOURCED_INSTRUCTIONS, "freeform": rag.FREEFORM_INSTRUCTIONS, "max": rag.MAX_INSTRUCTIONS}

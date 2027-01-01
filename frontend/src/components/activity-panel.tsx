@@ -548,6 +548,7 @@ function BackendTab({ result }: { result: AskResult | null }) {
     ["Model load", load],
     ["Tokens in / out", tokens],
     ["Mode", result.mode === "freeform" ? "Freeform (no files)" : result.mode === "agentic" ? "Agentic" : "Single-pass"],
+    ["Instructions", result.instructions === "replaced" ? "Yours" : result.instructions === "added" ? "DocuRAG's, plus yours" : "DocuRAG's"],
     [
       "Time by stage",
       Object.entries(result.timings ?? {})

@@ -52,6 +52,7 @@ export type AnswerMeta = {
 };
 
 export type AskResult = {
+  instructions?: string | null; // whose instructions the model got: "default", "added", "replaced"
   question: string;
   answer: string;
   mode: string;
@@ -476,6 +477,8 @@ export type Settings = {
   recentSections: string[]; // Settings sections, most recently changed first (names only, no times)
   railSplit: boolean; // Activity panel split into two halves
   railLowerTab: RailTab; // the lower half's tab when split
+  instructionsMode: "off" | "add" | "replace"; // your own instructions (Settings > Answers)
+  instructionsText: string;
 };
 
 const DEFAULT_CHATS: SavedChats = {
@@ -513,6 +516,8 @@ const DEFAULT_SETTINGS: Settings = {
   recentSections: [],
   railSplit: false,
   railLowerTab: "Citations",
+  instructionsMode: "off",
+  instructionsText: "",
 };
 
 // Answers still pending when the page closed can never arrive; say so.
@@ -613,6 +618,8 @@ export function reviveSettings(raw: unknown): Settings | null {
       : [],
     railSplit: bool(r.railSplit, DEFAULT_SETTINGS.railSplit),
     railLowerTab: r.railLowerTab === "Trace" || r.railLowerTab === "Backend" || r.railLowerTab === "Controls" ? r.railLowerTab : "Citations",
+    instructionsMode: r.instructionsMode === "add" || r.instructionsMode === "replace" ? r.instructionsMode : "off",
+    instructionsText: typeof r.instructionsText === "string" ? r.instructionsText.slice(0, 4000) : "",
   };
 }
 
@@ -764,6 +771,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           ...(selection ?? {}),
           history,
           route: settings.smallTalk,
+          ...(settings.instructionsMode !== "off" && settings.instructionsText.trim()
+            ? { instructions: { mode: settings.instructionsMode, text: settings.instructionsText } }
+            : {}),
         }),
       });
 
@@ -812,6 +822,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           historyTurns: history.length,
           citationCheck,
           plannerReply: data.planner_reply ?? null,
+          instructions: data.instructions ?? null,
           timings: data.timings ?? null,
         }
       );

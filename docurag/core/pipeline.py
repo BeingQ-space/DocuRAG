@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 2 classes, 53 functions, and one main.
+P.S. File contains 5 sections, 2 classes, 54 functions, and one main.
 """
 
 
@@ -75,6 +75,34 @@ LEGACY_CHUNKING = {"strategy": "lines", "size": 500, "overlap": 50, "headers": F
                    "embedding": "onnx:sentence-transformers/all-MiniLM-L6-v2"} # indexes built before settings were saved
 CHUNKING_FILE = "docurag_chunking.json"                    # saved next to the index
 GENERAL_LABEL = "[General knowledge, not from the user's documents]" # marks Freeform answers in history
+
+# DocuRAG's instructions for an answer. Settings > Answers can add the user's own
+# to these, or (Sourced single-pass only) replace SOURCED_INSTRUCTIONS with them.
+SOURCED_INSTRUCTIONS = (
+        "Answer the user's question using ONLY the provided context. "
+        "If the context is insufficient, say you don't know, and add no citations then. "
+        "If the message is small talk (a greeting, thanks) or a question about this "
+        "conversation or about you, reply briefly and naturally from the conversation "
+        "itself, without citations, instead of using the context. "
+        "Each context item is numbered (1, 2, 3, ...). When a claim comes from a "
+        "context item, cite it inline with that item's number in square brackets, "
+        "e.g. [1] or [2]. Use the actual number, never the literal letter n. "
+        "Do not include the source filename or page in your answer text; just the "
+        "bracketed number, and never copy the '(source=... page=...)' labels. "
+        "Do not cite sources you don't/didn't use. "
+        "Earlier turns of the conversation may come first so you can follow up on "
+        "them; still answer only from the numbered context below. An earlier answer "
+        "that starts with [General knowledge, not from the user's documents] did not "
+        "come from the documents: never cite it or present it as a document fact."
+)
+FREEFORM_INSTRUCTIONS = (
+    "You are DocuRAG in Freeform mode: answer from your own general knowledge. The "
+    "user's documents are not searched or used in this mode, so never claim an answer "
+    "comes from them, and don't use [n] citations. Be accurate and concise, and say "
+    "when you're unsure. Earlier turns may come first; answers there that don't start "
+    f"with {GENERAL_LABEL} came from the user's documents."
+)
+MAX_INSTRUCTIONS = 4000 # characters of the user's own instructions
 
 # Documents: PDFs, plus images read with OCR
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp")
@@ -972,8 +1000,32 @@ def reporting(listener):
 
 
 # FUNCTION 27
+def compose_instructions(default, instructions=None, can_replace=True):
+    """
+    DocuRAG's instructions for an answer, with the user's own from Settings > Answers.
+
+    Args:
+        default: DocuRAG's instructions for this kind of answer.
+        instructions: {"mode": "add" | "replace", "text": ...}, or None.
+        can_replace: Whether this kind of answer may have its instructions replaced
+            (Sourced single-pass); elsewhere the user's text is added instead.
+
+    Returns:
+        (the instructions to send, "default" | "added" | "replaced")
+    """
+
+    text = ((instructions or {}).get("text") or "").strip()[:MAX_INSTRUCTIONS]
+    if not text:
+        return default, "default"
+    if (instructions or {}).get("mode") == "replace" and can_replace:
+        return text, "replaced"
+
+    return f"{default}\n\nAdditional instructions from the user:\n{text}", "added"
+
+
+# FUNCTION 28
 def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False,
-                          history=None, route: bool = False):
+                          history=None, route: bool = False, instructions=None):
     """
     Retrieves context, asks the LLM to answer using only that context, and returns citations.
 
@@ -1049,23 +1101,9 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     context = format_retrieval_context(docs)
     citations = docs_citations(docs)
 
+    system, instructions_used = compose_instructions(SOURCED_INSTRUCTIONS, instructions)
     prompt = ChatPromptTemplate.from_messages(messages=[
-        ("system",
-        "Answer the user's question using ONLY the provided context. "
-        "If the context is insufficient, say you don't know, and add no citations then. "
-        "If the message is small talk (a greeting, thanks) or a question about this "
-        "conversation or about you, reply briefly and naturally from the conversation "
-        "itself, without citations, instead of using the context. "
-        "Each context item is numbered (1, 2, 3, ...). When a claim comes from a "
-        "context item, cite it inline with that item's number in square brackets, "
-        "e.g. [1] or [2]. Use the actual number, never the literal letter n. "
-        "Do not include the source filename or page in your answer text; just the "
-        "bracketed number, and never copy the '(source=... page=...)' labels. "
-        "Do not cite sources you don't/didn't use. "
-        "Earlier turns of the conversation may come first so you can follow up on "
-        "them; still answer only from the numbered context below. An earlier answer "
-        "that starts with [General knowledge, not from the user's documents] did not "
-        "come from the documents: never cite it or present it as a document fact."),
+        ("system", system.replace("{", "{{").replace("}", "}}")),   # the user's text may hold braces
         MessagesPlaceholder("history", optional=True),
         ("user",
         "Question: {question}\n\nContext:\n{context}\n\nAnswer:")
@@ -1099,11 +1137,12 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         meta["route"] = route_taken
         meta["timings"] = timings
         meta["planner_reply"] = planner_reply
+        meta["instructions"] = instructions_used
         return answer_text, citations, docs, meta
     return answer_text, citations, docs
 
 
-# FUNCTION 28
+# FUNCTION 29
 def display_page(metadata):
     """
     Converts a chunk's stored page number into the one a reader sees.
@@ -1121,7 +1160,7 @@ def display_page(metadata):
     return page + 1 if isinstance(page, int) else "unknown"
 
 
-# FUNCTION 29
+# FUNCTION 30
 def response_meta(responses):
     """
     Collects what the provider itself reported about one or more model calls,
@@ -1156,7 +1195,7 @@ def response_meta(responses):
     return meta
 
 
-# FUNCTION 30
+# FUNCTION 31
 def history_messages(history):
     """
     Turns earlier (question, answer) pairs into chat messages for the model.
@@ -1183,7 +1222,7 @@ def history_messages(history):
     return msgs
 
 
-# FUNCTION 31
+# FUNCTION 32
 def condense_question(llm, history, question):
     """
     Rewrites a follow-up (e.g. "turn that into bullet points") into a standalone
@@ -1218,7 +1257,7 @@ def condense_question(llm, history, question):
     return (query or question), resp
 
 
-# FUNCTION 32
+# FUNCTION 33
 def remove_chunks(source_name):
     """
     Deletes every chunk that came from one PDF, using a direct PersistentClient
@@ -1247,7 +1286,7 @@ def remove_chunks(source_name):
     return len(ids)
 
 
-# FUNCTION 33
+# FUNCTION 34
 def clean_answer(text):
     """
     Removes context labels a model sometimes copies into its answer, such as
@@ -1264,7 +1303,7 @@ def clean_answer(text):
     return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
 
 
-# FUNCTION 34
+# FUNCTION 35
 def message_text(resp):
     """
     Plain text of a model reply, whether it came as a string or as content blocks.
@@ -1284,7 +1323,7 @@ def message_text(resp):
     return str(content).strip()
 
 
-# FUNCTION 35
+# FUNCTION 36
 def plan_message(llm, history, question):
     """
     Decides in one quick call whether a message needs a document search, and
@@ -1361,7 +1400,7 @@ def plan_message(llm, history, question):
     return "search", (query or question), resp
 
 
-# FUNCTION 36
+# FUNCTION 37
 def chat_reply(llm, history, question):
     """
     Answers a message that needs no document search (small talk, questions
@@ -1403,7 +1442,7 @@ def chat_reply(llm, history, question):
     ])
 
 
-# FUNCTION 37
+# FUNCTION 38
 def join_soft_breaks(text):
     """
     Rejoins the line breaks a PDF puts at the end of every printed line, so the
@@ -1423,7 +1462,7 @@ def join_soft_breaks(text):
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
-# FUNCTION 38
+# FUNCTION 39
 def chunking_settings():
     """
     The settings an index depends on, as one comparable dict: chunking and the
@@ -1437,7 +1476,7 @@ def chunking_settings():
             "embedding": f"{EMBEDDING_BACKEND.lower()}:{EMBEDDING_MODEL}"}
 
 
-# FUNCTION 39
+# FUNCTION 40
 def load_chunking():
     """
     The chunking settings the index was built with, saved next to the index.
@@ -1452,7 +1491,7 @@ def load_chunking():
         return None
 
 
-# FUNCTION 40
+# FUNCTION 41
 def save_chunking():
     """Records the current chunking settings next to the index."""
 
@@ -1460,7 +1499,7 @@ def save_chunking():
     (CHROMA_PATH / CHUNKING_FILE).write_text(json.dumps(chunking_settings()), encoding="utf-8")
 
 
-# FUNCTION 41
+# FUNCTION 42
 def reset_index():
     """
     Empties the index so the next ingest re-adds every PDF: deletes the Chroma
@@ -1482,8 +1521,8 @@ def reset_index():
     (CHROMA_PATH / CHUNKING_FILE).unlink(missing_ok=True)
 
 
-# FUNCTION 42
-def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, history=None):
+# FUNCTION 43
+def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, history=None, instructions=None):
     """
     Answers from the model's own knowledge (Freeform mode): no search, no
     citations, and the user's files aren't used.
@@ -1502,12 +1541,7 @@ def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, histor
     report("write", freeform=True)
     t0 = time.perf_counter()
     resp = llm.invoke([
-        SystemMessage(content=(
-            "You are DocuRAG in Freeform mode: answer from your own general knowledge. The "
-            "user's documents are not searched or used in this mode, so never claim an answer "
-            "comes from them, and don't use [n] citations. Be accurate and concise, and say "
-            "when you're unsure. Earlier turns may come first; answers there that don't start "
-            f"with {GENERAL_LABEL} came from the user's documents.")),
+        SystemMessage(content=compose_instructions(FREEFORM_INSTRUCTIONS, instructions, can_replace=False)[0]),
         *history_messages(history),
         HumanMessage(content=query),
     ])
@@ -1517,7 +1551,8 @@ def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, histor
 
     if with_meta:
         meta = response_meta([resp])
-        meta.update(search_query=None, route=None, timings={"generate_ms": generate_ms})
+        meta.update(search_query=None, route=None, timings={"generate_ms": generate_ms},
+                    instructions=compose_instructions(FREEFORM_INSTRUCTIONS, instructions, can_replace=False)[1])
         return answer, [], [], meta
 
     return answer, [], []
@@ -1528,21 +1563,21 @@ class PasswordRequired(Exception):
     """A PDF that can't be opened without its password."""
 
 
-# FUNCTION 43
+# FUNCTION 44
 def _now_iso():
     """The current time in UTC, ISO 8601 to the second (stored, never shown unless asked)."""
 
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-# FUNCTION 44
+# FUNCTION 45
 def _ms_since(t0):
     """Milliseconds since a time.perf_counter() reading, rounded."""
 
     return round((time.perf_counter() - t0) * 1000)
 
 
-# FUNCTION 45
+# FUNCTION 46
 def document_files():
     """
     The documents in PDF_PATH: PDFs and supported images, sorted by name.
@@ -1558,14 +1593,14 @@ def document_files():
                   key=lambda p: p.name.lower())
 
 
-# FUNCTION 46
+# FUNCTION 47
 def is_image(path):
     """Whether a file is one of the supported image types (read with OCR)."""
 
     return Path(path).suffix.lower() in IMAGE_EXTENSIONS
 
 
-# FUNCTION 47
+# FUNCTION 48
 def ocr_available():
     """
     Whether OCR can run: OCR isn't turned off and the OCR packages are installed.
@@ -1585,7 +1620,7 @@ def ocr_available():
     return True
 
 
-# FUNCTION 48
+# FUNCTION 49
 def ocr_lines_in_order(boxes, texts, width):
     """
     Puts OCR'd lines in reading order. OCR reads straight across a page, which
@@ -1623,7 +1658,7 @@ def ocr_lines_in_order(boxes, texts, width):
     return ordered
 
 
-# FUNCTION 49
+# FUNCTION 50
 def ocr_image(image):
     """
     Reads the text in an image with the bundled offline OCR models.
@@ -1648,7 +1683,7 @@ def ocr_image(image):
     return "\n".join(ocr_lines_in_order(boxes, texts, image.width))
 
 
-# FUNCTION 50
+# FUNCTION 51
 def pdf_lock_state(path, password=""):
     """
     How a PDF is protected: "none", "open" (encrypted, but opens without a
@@ -1672,7 +1707,7 @@ def pdf_lock_state(path, password=""):
         return "locked"
 
 
-# FUNCTION 51
+# FUNCTION 52
 def load_document(path, password=None):
     """
     Loads one document as pages. PDFs use their text layer; pages with almost no
@@ -1720,7 +1755,7 @@ def load_document(path, password=None):
     return pages
 
 
-# FUNCTION 52
+# FUNCTION 53
 def index_locked_document(name, password):
     """
     Indexes a password-protected PDF with its password. The password is used
@@ -1761,7 +1796,7 @@ def index_locked_document(name, password):
 
 
 # ___ SECTION 5: CLI HELPERS & MAIN ___
-# FUNCTION 53
+# FUNCTION 54
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).

@@ -19,7 +19,7 @@ DocuRAG answers questions from your own documents on your own machine. This page
 | Your documents | `pdf_db/` in the project folder | The files you add, as they are |
 | The search index | `chroma_db/` | The text of every passage and its embedding. Treat it like the documents themselves: text can be recovered from it |
 | The manifest | `pdf_db/manifest.json` | File names, fingerprints, and when each was added and indexed; dates are shown only if you turn them on in Settings > Privacy |
-| Chats and settings | Your browser's storage, in this browser only | Never sent to the API except the conversation needed for the question you're asking; clearing the browser's site data removes them |
+| Chats and settings (including your own instructions) | Your browser's storage, in this browser only | Never sent to the API except the conversation needed for the question you're asking; clearing the browser's site data removes them |
 | API keys | `.env` in the project folder | Ignored by Git, so it's never committed |
 | Your Internet access choice | `.docurag/network.json` | Just the on or off setting; the connection log is kept in memory only |
 | Downloaded models | fastembed's folder in your system's temporary folder; Ollama's in `~/.ollama` | Settings > Storage & cache shows and removes DocuRAG's |
@@ -35,7 +35,8 @@ DocuRAG answers questions from your own documents on your own machine. This page
 - your question;
 - the recent conversation, if memory is on: up to the number of earlier turns set in Settings > Answers, with long earlier answers shortened;
 - in **Sourced** mode, the retrieved passages (five by default), with their file names and page numbers;
-- in **Freeform** mode, no passages.
+- in **Freeform** mode, no passages;
+- your own instructions from Settings > Answers, if you've set any (the Network view labels them).
 
 Routing a message and rewriting a follow-up question into a search query are separate requests to the same provider, with the same conversation. What the provider does with this is governed by its own terms. With a local model through Ollama, none of this leaves your machine.
 

@@ -11,6 +11,7 @@ import { Icon } from "./icons";
 import { formatWhen, timeZones } from "./dates";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
+import { InstructionsSetting } from "./instructions-setting";
 
 
 const STORAGE_LIMIT = 5 * 1024 * 1024; // what browsers typically allow per site
@@ -421,7 +422,7 @@ export function Settings() {
           </Panel>
     ),
     answers: (
-          <Panel id="answers" title="Answers" icon="answers" subtitle="New chats, memory, and notes under answers">
+          <Panel id="answers" title="Answers" icon="answers" subtitle="New chats, memory, your instructions, and notes under answers">
             <Row label="New chats start in" hint="Sourced answers come only from your files, with citations; Freeform uses the model's own knowledge.">
               <Segmented
                 label="New chats start in"
@@ -456,6 +457,7 @@ export function Settings() {
               onChange={(v) => setPref("showUncitedNotes", v)}
               hint="Lists factual statements in an answer that carry no citation."
             />
+            <InstructionsSetting />
           </Panel>
     ),
     privacy: (
