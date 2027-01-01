@@ -559,6 +559,7 @@ function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }
               { label: "PDFs with a text layer", value: all.filter((d) => d.kind === "pdf" && !d.ocr).length },
               { label: "PDFs read with OCR", value: all.filter((d) => d.kind === "pdf" && d.ocr).length },
               { label: "Images", value: all.filter((d) => d.kind === "image").length },
+              { label: "Text and Markdown", value: all.filter((d) => d.kind === "text").length },
             ].filter((p) => p.value > 0)}
           />
           <Tiles

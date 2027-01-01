@@ -135,7 +135,7 @@ def list_documents(with_dates=False):
             "status": status,
             "chunks": chunks,
             "size": path.stat().st_size if path else None,
-            "kind": "image" if rag.is_image(name) else "pdf",
+            "kind": "image" if rag.is_image(name) else "text" if rag.is_text(name) else "pdf",
             "ocr": name in ocr_sources,
             "password_protected": bool((entry or {}).get("password_protected")) or status == "locked",
         })
@@ -177,7 +177,7 @@ def save_document(name, data):
     if len(data) > MAX_UPLOAD_BYTES:
         return f"Larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
     if not _looks_like(name, data):
-        return "Not a valid " + ("PDF" if name.lower().endswith(".pdf") else "image of that type")
+        return "Not a valid " + ("PDF" if name.lower().endswith(".pdf") else "text file" if rag.is_text(name) else "image of that type")
     rag.ensure_paths()
     (rag.PDF_PATH / name).write_bytes(data)
 
@@ -191,6 +191,8 @@ def _looks_like(name, data):
     ext = Path(name).suffix.lower()
     if ext == ".pdf":
         return data.startswith(b"%PDF-")
+    if ext in rag.TEXT_EXTENSIONS:                           # text: no binary bytes (UTF-16 has its mark)
+        return data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" not in data[:8192]
     if ext == ".png":
         return data.startswith(b"\x89PNG\r\n\x1a\n")
     if ext in (".jpg", ".jpeg"):
@@ -294,7 +296,7 @@ def browse_chunks(source=None, contains=None, offset=0, limit=20):
     rows.sort(key=order)
     chunks = [
         {"id": cid, "source": str((meta or {}).get("source", "unknown")),
-         "page": rag.display_page(meta or {}), "text": text or "", "chars": len(text or "")}
+         "page": rag.display_page(meta or {}), "location": rag.display_location(meta or {}), "text": text or "", "chars": len(text or "")}
         for cid, text, meta in rows[offset:offset + limit]
     ]
 
@@ -320,7 +322,7 @@ def search_chunks(query, k=5):
 
     return [
         {"rank": i + 1, "source": str(d.metadata.get("source", "unknown")),
-         "page": rag.display_page(d.metadata), "text": (d.page_content or "").strip(),
+         "page": rag.display_page(d.metadata), "location": rag.display_location(d.metadata), "text": (d.page_content or "").strip(),
          "distance": round(float(score), 4)}
         for i, (d, score) in enumerate(results)
     ]

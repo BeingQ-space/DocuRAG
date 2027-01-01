@@ -111,6 +111,7 @@ class Passage(BaseModel):
     index: int
     source: str
     page: str
+    location: str = ""               # "page 4", or "line 12" (and its section) in a text file
     text: str
     distance: Optional[float] = None # similarity distance from the question (lower = closer)
     ocr: bool = False                # read with OCR (a scanned page or an image)
@@ -215,6 +216,7 @@ def _to_passages(docs):
             index=i + 1,
             source=str(d.metadata.get("source", "unknown")),
             page=str(rag.display_page(d.metadata)),
+            location=rag.display_location(d.metadata),
             text=(d.page_content or "").strip(),
             distance=d.metadata.get("distance"),
             ocr=bool(d.metadata.get("ocr")),
@@ -569,7 +571,7 @@ def upload_documents(files: List[UploadFile] = File(...)):
         name = library.safe_document_name(f.filename)
         if name is None:
             results.append({"name": f.filename or "unnamed", "status": "rejected",
-                            "reason": "Only PDFs and images (PNG, JPG, TIFF, WebP, BMP) are accepted"})
+                            "reason": "Only PDFs, images (PNG, JPG, TIFF, WebP, BMP), and text or Markdown files (TXT, MD) are accepted"})
             continue
         reason = library.save_document(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
         if reason:

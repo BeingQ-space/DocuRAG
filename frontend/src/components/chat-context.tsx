@@ -18,6 +18,7 @@ export type Passage = {
   index: number;
   source: string;
   page: string;
+  location?: string; // "page 4", or "line 12" (and its section) in a text file
   text: string;
   distance?: number | null; // similarity distance from the question (lower = closer)
   ocr?: boolean; // read with OCR (a scanned page or an image)

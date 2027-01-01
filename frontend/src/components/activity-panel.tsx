@@ -7,6 +7,7 @@ import { Icon } from "./icons";
 import { PROVIDER_LABEL, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
 import { useTicker } from "./live-progress";
 import { stepLabel } from "./progress";
+import { fullLocation, shortLocation } from "./location";
 
 // How the passages were found, for the Trace title: " by meaning and keywords, reranked".
 function searchHow(passages: Passage[]): string {
@@ -232,12 +233,12 @@ function PassageChips({ result }: { result: AskResult }) {
       {result.passages.map((p) => (
         <span
           key={p.index}
-          title={`${p.source}, page ${p.page}${p.distance != null ? `, distance ${p.distance.toFixed(3)}` : ""}${p.ocr ? ", read with OCR" : ""}`}
+          title={`${p.source}, ${fullLocation(p)}${p.distance != null ? `, distance ${p.distance.toFixed(3)}` : ""}${p.ocr ? ", read with OCR" : ""}`}
           className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
             result.cited.includes(p.index) ? "bg-accent/15 text-accent" : "bg-muted-foreground/10 text-muted-foreground"
           }`}
         >
-          [{p.index}] p.{p.page}
+          [{p.index}] {shortLocation(p)}
           {p.distance != null && <span className="ml-1 font-normal opacity-80">{p.distance.toFixed(2)}</span>}
         </span>
       ))}
@@ -291,7 +292,7 @@ function buildSteps(r: AskResult): Step[] {
     } else if (r.meta.route !== "chat") {
       steps.push({
         kind: "search",
-        title: `Searched your files${searchHow(r.passages)}: ${r.passages.length} passages from ${files} file${files === 1 ? "" : "s"}`,
+        title: `Searched your files${searchHow(r.passages)}: ${r.passages.length} passage${r.passages.length === 1 ? "" : "s"} from ${files} file${files === 1 ? "" : "s"}`,
         detail: <PassageChips result={r} />,
         ms: t.retrieve_ms,
       });
@@ -401,7 +402,7 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-muted-foreground">
-          {result.passages.length} passages from {groups.size} file{groups.size === 1 ? "" : "s"}, {result.cited.length} cited
+          {result.passages.length} passage{result.passages.length === 1 ? "" : "s"} from {groups.size} file{groups.size === 1 ? "" : "s"}, {result.cited.length} cited
         </span>
         <span className="flex items-center gap-1">
           <button
@@ -474,7 +475,7 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
                         >
                           {p.index}
                         </span>
-                        <span className="whitespace-nowrap tabular-nums text-muted-foreground">p. {p.page}</span>
+                        <span className="whitespace-nowrap tabular-nums text-muted-foreground">{fullLocation(p)}</span>
                         {p.distance != null && (
                           <span className="flex items-center gap-1.5" title={`Distance ${p.distance.toFixed(3)} (lower is closer)`}>
                             <span className="h-1.5 w-12 rounded-full bg-muted-foreground/15" aria-hidden="true">

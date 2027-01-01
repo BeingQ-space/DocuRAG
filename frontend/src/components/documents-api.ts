@@ -4,14 +4,14 @@ export type DocStatus = "indexed" | "changed" | "not_indexed" | "locked" | "miss
 
 // What the file pickers accept: PDFs, and images read with OCR.
 export const DOCUMENT_ACCEPT =
-  "application/pdf,.pdf,image/png,image/jpeg,image/tiff,image/webp,image/bmp,.png,.jpg,.jpeg,.tif,.tiff,.webp,.bmp";
+  "application/pdf,.pdf,image/png,image/jpeg,image/tiff,image/webp,image/bmp,.png,.jpg,.jpeg,.tif,.tiff,.webp,.bmp,text/plain,text/markdown,.txt,.md,.markdown";
 
 export type DocFile = {
   name: string;
   status: DocStatus;
   chunks: number;
   size: number | null;
-  kind: "pdf" | "image";
+  kind: "pdf" | "image" | "text";
   ocr: boolean; // some or all of it was read with OCR
   password_protected: boolean;
   added_at?: string | null; // only when asked for (Settings > Privacy > File dates)
