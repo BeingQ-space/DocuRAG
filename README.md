@@ -48,7 +48,7 @@ Language models don't know what's in your private documents, and when they don't
 - **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
 - **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer.
-- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored.
+- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md).
 - **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse.
 - **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default, in your choice of time zone and format), an activity chart (off by default), system details, message times, and document names in charts. A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
 - **Extras.** Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
@@ -152,7 +152,7 @@ cp .env.example .env        # add ANTHROPIC_API_KEY, or set USE_OLLAMA=1 for loc
 uv sync
 
 # terminal 1: the API
-uv run uvicorn docurag.api:app --reload --port 8000
+uv run uvicorn docurag.api:app --reload --host 127.0.0.1 --port 8000
 
 # terminal 2: the web app
 cd frontend && npm ci && npm run dev
@@ -234,6 +234,7 @@ DocuRAG/
 │   │   ├── pipeline.py         ingest, retrieve, route, answer, clean up
 │   │   ├── agent.py            tool-calling agent for agentic mode
 │   │   ├── library.py          documents (list, upload, delete) and index explorer
+│   │   ├── cache.py, export.py, protect.py   caches, chat PDF export, password protection
 │   │   └── stats.py            system, model, and index statistics
 │   ├── api/
 │   │   └── server.py           FastAPI server (runs as docurag.api:app)
@@ -241,10 +242,10 @@ DocuRAG/
 │   └── gradio_ui/
 │       └── interface.py        the original Gradio interface
 ├── frontend/                   Next.js web app
-├── scripts/serve.sh          runs everything without developer tools
 │   └── src/
 │       ├── app/                pages: chat, documents, database, insights, settings
 │       └── components/         UI, chat state, citation check, API helpers
+├── scripts/serve.sh            runs everything without developer tools
 ├── evals/                      question set with answer keys, and the latest report
 ├── docs/
 │   ├── media/                  diagrams, screenshots, demo GIFs
@@ -253,7 +254,9 @@ DocuRAG/
 ├── app.py                      launches the Gradio UI
 ├── Dockerfile                  one image: API or Gradio UI
 ├── docker-compose.yml          runs both, with persistent volumes
-├── pyproject.toml, uv.lock    dependencies (uv)
+├── pyproject.toml, uv.lock     dependencies (uv)
+├── PRIVACY.md                  what's stored, what can leave your machine, how to check
+├── SECURITY.md                 security model and how to report a problem
 ├── requirements.txt            exported from uv.lock, used by Docker
 └── .github/workflows/ci.yml    lint and checks on every pull request
 ```
@@ -307,7 +310,7 @@ DocuRAG is a personal project built for learning and experimentation, and it sti
 
 - **Answers can be wrong, even when they cite a source.** Citations and the citation check help you verify claims; they don't guarantee them. Check anything important against the original document. Freeform answers come from the model alone and can't be checked against a source at all.
 - **Nothing here is professional advice.** The sample documents cover health, privacy law, taxes, and estate planning, but DocuRAG's answers are not medical, legal, tax, or financial advice.
-- **Cloud models see what you send.** With a local model, nothing leaves your machine. With a cloud provider, your question and the retrieved passages go to that provider under its terms; in Freeform mode, your question and the conversation so far, without passages from your files.
+- **Cloud models see what you send.** With a local model, nothing leaves your machine. With a cloud provider, your question and the retrieved passages go to that provider under its terms; in Freeform mode, your question and the conversation so far, without passages from your files. Details in [PRIVACY.md](PRIVACY.md); security model and reporting in [SECURITY.md](SECURITY.md).
 - **No warranty.** The software is provided "as is", as stated in the license below.
 
 ## License
