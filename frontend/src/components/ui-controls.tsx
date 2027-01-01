@@ -81,6 +81,20 @@ export function Segmented<T extends string>({
 // A card with a distinctive header (icon, title, optional count and actions) that
 // collapses and expands; collapsed cards are remembered across visits. Hidden
 // content is inert, so keyboard focus can't land in a collapsed card.
+// Whether motion should be reduced: the app's setting or the system's.
+export function reducedMotion() {
+  return document.documentElement.dataset.motion === "reduce" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+// Marks an element the user was just taken to: a brief ring (a steady outline under reduced motion).
+export function flash(el: Element | null) {
+  if (!el) return;
+  el.classList.remove("arrival");
+  void (el as HTMLElement).offsetWidth; // restart the animation if it's already running
+  el.classList.add("arrival");
+  setTimeout(() => el.classList.remove("arrival"), 1700);
+}
+
 // Links to a card on the same page change the URL without a hashchange event
 // (Next.js uses pushState), so they also announce the card they point to.
 const SECTION_EVENT = "docurag:open-section";
@@ -120,7 +134,10 @@ export function Panel({
       if (window.location.hash !== `#section-${id}`) return;
       later = setTimeout(() => {
         openRef.current(id);
-        later = setTimeout(() => scrollWithin(sectionRef.current, "start", true), 320); // after the open animation
+        later = setTimeout(() => {
+            scrollWithin(sectionRef.current, "start", !reducedMotion());
+            flash(sectionRef.current);
+          }, 320); // after the open animation
       }, 60);
     };
     const announced = (e: Event) => {
@@ -128,7 +145,10 @@ export function Panel({
         clearTimeout(later);
         later = setTimeout(() => {
           openRef.current(id);
-          later = setTimeout(() => scrollWithin(sectionRef.current, "start", true), 320);
+          later = setTimeout(() => {
+            scrollWithin(sectionRef.current, "start", !reducedMotion());
+            flash(sectionRef.current);
+          }, 320);
         }, 60);
       }
     };

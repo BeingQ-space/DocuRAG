@@ -3,7 +3,7 @@
 // The network guard in the app: the Internet access switch (Settings > Privacy),
 // the header indicator, and the Network card (Insights), all from GET /network.
 import Link from "next/link";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { API_URL } from "./chat-context";
 import { Icon } from "./icons";
 import { announceSection, Panel, Popover, SwitchRow } from "./ui-controls";
@@ -101,31 +101,150 @@ function ago(at: number, now: number): string {
 
 const isLocalAddress = (a: string) => a.startsWith("127.") || a.startsWith("::1") || a.startsWith("[::1]");
 
-// Header: "Offline" or "Online", with outside activity this session; opens the Network card.
+// Header: "Online" or "Offline" with this session's outside activity. Opens a
+// compact summary: the switch, counts, the latest events, and a way to the Network view.
 export function NetworkIndicator() {
   const { state } = useNetwork();
+  const [open, setOpen] = useState(false);
+  const [openedAt, setOpenedAt] = useState<number | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+
   if (!state) return null;
   const activity = state.connections + state.requests;
   const title = state.internet
-    ? `Internet access on: ${state.connections} outside connection${state.connections === 1 ? "" : "s"} and ${state.requests} cloud request${state.requests === 1 ? "" : "s"} this session${state.blocked ? `, ${state.blocked} blocked` : ""}. Open the Network view.`
-    : `Internet access off: DocuRAG refuses every connection outside this machine${state.blocked ? ` (${state.blocked} refused so far)` : ""}. Open the Network view.`;
+    ? `Internet access on: ${state.connections} outside connection${state.connections === 1 ? "" : "s"} and ${state.requests} cloud request${state.requests === 1 ? "" : "s"} this session${state.blocked ? `, ${state.blocked} blocked` : ""}.`
+    : `Internet access off: DocuRAG refuses every connection outside this machine${state.blocked ? ` (${state.blocked} refused so far)` : ""}.`;
+  const listeningLocal = state.os.listening.length > 0 && state.os.listening.every(isLocalAddress);
+  const recent = state.events.filter((e) => e.kind !== "setting").slice(0, 3);
+
   return (
-    <Link
-      href="/insights#section-ins-network"
-      onClick={() => announceSection("ins-network")}
-      title={title}
-      aria-label={title}
-      className="glass flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition-colors duration-200"
+    <div
+      ref={boxRef}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          setOpen(false);
+          buttonRef.current?.focus();
+        }
+      }}
     >
-      <span className={state.internet ? "text-accent" : "text-muted-foreground"}>
-        <Icon name={state.internet ? "globe" : "globe-off"} size={15} />
-      </span>
-      <span>{state.internet ? "Online" : "Offline"}</span>
-      {state.internet && activity > 0 && (
-        <span className="rounded-full bg-accent/15 px-1.5 text-[11px] tabular-nums text-accent">{activity}</span>
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${state.internet ? "Online" : "Offline"}. ${title} Show the network summary.`}
+        title={title}
+        onClick={() => {
+          setOpenedAt(Date.now());
+          setOpen((v) => !v);
+        }}
+        className="glass flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition-colors duration-200"
+      >
+        <span className={state.internet ? "text-accent" : "text-muted-foreground"}>
+          <Icon name={state.internet ? "globe" : "globe-off"} size={15} />
+        </span>
+        <span>{state.internet ? "Online" : "Offline"}</span>
+        {state.internet && activity > 0 && (
+          <span className="rounded-full bg-accent/15 px-1.5 text-[11px] tabular-nums text-accent">{activity}</span>
+        )}
+        {state.blocked > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />}
+        <span aria-hidden="true" className={`text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}>
+          <Icon name="chevron" size={12} />
+        </span>
+      </button>
+
+      {open && (
+        <div role="dialog" aria-label="Network summary" className="glass-menu menu-solid absolute right-0 top-full z-40 mt-2 flex w-80 flex-col gap-3 rounded-2xl p-4">
+          <div className="flex items-center gap-3">
+            <span className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl ${state.internet ? "bg-accent/15 text-accent" : "well text-muted-foreground"}`}>
+              <Icon name={state.internet ? "globe" : "globe-off"} size={17} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold">Internet access</p>
+              <p className="text-xs text-muted-foreground">{state.internet ? "Outside connections are logged" : "Nothing leaves this machine"}</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.internet}
+              aria-label="Internet access"
+              onClick={() => void setInternet(!state.internet)}
+              className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors duration-200 ${state.internet ? "bg-accent" : "bg-muted-foreground/30"}`}
+            >
+              <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${state.internet ? "translate-x-[22px]" : "translate-x-0.5"}`} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              ["Connections", state.connections, "Outside connections this session"],
+              ["Requests", state.requests, "Requests to cloud models this session"],
+              ["Blocked", state.blocked, "Connections and lookups refused this session"],
+            ].map(([label, value, hint]) => (
+              <div key={label as string} title={hint as string} className="well rounded-lg px-2 py-1.5">
+                <p className="truncate text-[11px] text-muted-foreground">{label}</p>
+                <p className="text-base font-semibold tabular-nums">{value}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <p className="text-xs font-semibold text-muted-foreground">Latest</p>
+            {recent.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Nothing has left this machine this session.</p>
+            ) : (
+              recent.map((e) => {
+                const look = eventLook(e);
+                return (
+                  <p key={e.id} className="flex items-center gap-2 text-xs">
+                    <span className={`flex-shrink-0 ${look.tone}`}>
+                      <Icon name={look.icon} size={13} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{look.title}</span>
+                    <span className="flex-shrink-0 tabular-nums text-muted-foreground">{openedAt === null ? "" : ago(e.at, openedAt)}</span>
+                  </p>
+                );
+              })
+            )}
+          </div>
+
+          <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            Listening on
+            {state.os.listening.map((a) => (
+              <span key={a} className="well rounded px-1 font-mono tabular-nums text-foreground">{a}</span>
+            ))}
+            {state.os.listening.length > 0 && (
+              <span className={listeningLocal ? "font-semibold text-accent" : "font-semibold text-amber-600 dark:text-amber-400"}>
+                {listeningLocal ? "this machine only" : "reachable from your network"}
+              </span>
+            )}
+          </p>
+
+          <Link
+            href="/insights#section-ins-network"
+            onClick={() => {
+              setOpen(false);
+              announceSection("ins-network");
+            }}
+            className="flex items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-on-accent"
+          >
+            Open Network view
+            <Icon name="arrow-out" size={13} />
+          </Link>
+        </div>
       )}
-      {state.blocked > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />}
-    </Link>
+    </div>
   );
 }
 

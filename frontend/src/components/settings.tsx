@@ -6,7 +6,7 @@ import { useTheme } from "next-themes";
 import pkg from "../../package.json";
 import { API_URL, useChat } from "./chat-context";
 import { formatBytes, usageStats } from "./insights";
-import { Panel, Popover, Segmented, SwitchRow } from "./ui-controls";
+import { flash, Panel, Popover, reducedMotion, Segmented, SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
 import { formatWhen, timeZones } from "./dates";
 import { searchLabel } from "./insights";
@@ -137,9 +137,11 @@ function JumpMenu({ order }: { order: string[] }) {
     if (prefs.collapsedSections.includes(id)) {
       setPref("collapsedSections", prefs.collapsedSections.filter((x) => x !== id));
     }
-    const reduce =
-      document.documentElement.dataset.motion === "reduce" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    requestAnimationFrame(() => scrollWithin(document.getElementById(`section-${id}`), "start", !reduce));
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`section-${id}`);
+      scrollWithin(el, "start", !reducedMotion());
+      flash(el);
+    });
   }
 
   return (

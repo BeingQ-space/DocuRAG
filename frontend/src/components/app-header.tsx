@@ -45,7 +45,7 @@ function ChatViewMenu() {
       {open && (
         <>
           <button type="button" aria-label="Close menu" tabIndex={-1} className="fixed inset-0 z-10 cursor-default" onClick={() => setOpen(false)} />
-          <div role="menu" aria-label="Chat view" className="glass-menu absolute left-0 z-20 mt-2 w-56 rounded-xl p-1">
+          <div role="menu" aria-label="Chat view" className="glass-menu menu-solid absolute left-0 z-20 mt-2 w-56 rounded-xl p-1">
             {views.map((v) => (
               <button
                 key={v.value}
