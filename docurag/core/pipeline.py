@@ -673,6 +673,9 @@ def _new_llm(provider=None, model=None, api_key=None, base_url=None):
         kwargs = {"model": name}
         if ollama_can_think(name):
             kwargs["reasoning"] = OLLAMA_THINK       # sent to Ollama as "think"; other models get no setting
+        from . import models
+        if models.keep_alive_value(name) is not None:
+            kwargs["keep_alive"] = models.keep_alive_value(name)   # so answers don't reset a keep-loaded choice
         return ChatOllama(**kwargs)
     
     if provider == "anthropic":

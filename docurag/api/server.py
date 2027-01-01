@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 13 classes, and 24 functions.
+P.S. File contains 3 sections, 14 classes, and 28 functions.
 """
 
 
@@ -33,7 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from fastapi.middleware.trustedhost import TrustedHostMiddleware  # refuse requests for other host names
 from pydantic import BaseModel, Field  # request/response validation
 
-from ..core import agent, cache, export, library, network, protect, stats
+from ..core import agent, cache, export, library, models, network, protect, stats
 from ..core import pipeline as rag
 
 
@@ -822,3 +822,60 @@ def clear_network_log():
     network.clear()
 
     return get_network()
+
+
+# CLASS 14
+class OllamaModel(BaseModel):
+    """Body for loading or unloading an Ollama model, or choosing how long it stays loaded."""
+
+    model: str = Field(..., min_length=1, max_length=200)
+    keep: Optional[Literal["default", "30m", "2h", "until-unloaded"]] = None
+
+
+# FUNCTION 25
+@app.get("/models/status")
+def model_status(provider: str, model: str):
+    """
+    The selected model's status: for Ollama, whether it's loaded, its memory and
+    GPU share, and when it unloads; for a cloud model, whether it can answer now.
+    """
+
+    if provider == "ollama":
+        return models.ollama_status(model)
+
+    return models.cloud_status(provider, model)
+
+
+# FUNCTION 26
+@app.post("/models/ollama/load")
+def ollama_load(body: OllamaModel):
+    """Loads an Ollama model into memory now, so the next answer starts faster."""
+
+    try:
+        return models.ollama_load(body.model)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Ollama couldn't load {body.model}: {e}")
+
+
+# FUNCTION 27
+@app.post("/models/ollama/unload")
+def ollama_unload(body: OllamaModel):
+    """Unloads an Ollama model now, freeing its memory; it loads again on the next question."""
+
+    try:
+        return models.ollama_unload(body.model)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Ollama couldn't unload {body.model}: {e}")
+
+
+# FUNCTION 28
+@app.post("/models/ollama/keep")
+def ollama_keep(body: OllamaModel):
+    """Chooses how long Ollama keeps a model loaded after use (applied now if it's loaded)."""
+
+    try:
+        return models.set_keep(body.model, body.keep or "default")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Ollama couldn't apply that: {e}")
