@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 18 classes, and 50 functions.
+P.S. File contains 3 sections, 19 classes, and 52 functions.
 """
 
 
@@ -1203,3 +1203,33 @@ async def upload_model(request: Request, filename: str, name: Optional[str] = No
     models.finish_upload(job["id"], filename)
 
     return {k: v for k, v in job.items() if k != "cancel"}
+
+
+# CLASS 19
+class ModelLink(BaseModel):
+    """Body for a model link: a Hugging Face or Ollama page, or a .gguf file."""
+
+    url: str = Field(..., min_length=8, max_length=2048)
+    name: Optional[str] = Field(None, max_length=120)
+
+
+# FUNCTION 51
+@app.post("/models/link")
+def resolve_model_link(body: ModelLink):
+    """What a model link offers: a page's GGUF files (with fit and a recommended one), an Ollama name, or a file's size."""
+
+    try:
+        return models.resolve_link(body.url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# FUNCTION 52
+@app.post("/models/link/download")
+def download_model_link(body: ModelLink):
+    """Downloads a .gguf file from a link and adds it to Ollama; poll /models/ollama/import/{id}."""
+
+    try:
+        return models.start_link_download(body.url, body.name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))

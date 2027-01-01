@@ -24,7 +24,7 @@ request can reset that timer. DocuRAG sends the chosen keep-alive with its own
 requests too (see pipeline.build_llm), so the choice holds across answers. The
 choice lasts until the API restarts.
 
-P.S. File contains 2 sections and 25 functions.
+P.S. File contains 2 sections and 30 functions.
 """
 
 
@@ -45,6 +45,9 @@ _keep = {}                                           # Ollama model -> keep-aliv
 _jobs = {}                                           # import job id -> its state
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}(:[a-z0-9._-]{1,40})?$")   # a model name Ollama accepts
 ROOM = 512 * 1024 * 1024                              # free space to keep beyond the copied file
+HF_API = "https://huggingface.co/api/models/"      # {user}/{repo}?blobs=true lists files with sizes
+QUANT = re.compile(r"(?i)[-_.](IQ\d_[A-Z0-9_]+|Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32)$")   # "...-Q4_K_M" -> Q4_K_M
+SPLIT = re.compile(r"(?i)-\d{5}-of-\d{5}$")             # a model split across several files
 PULL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,200}$")   # "qwen3.5:4b", "hf.co/user/repo:Q4_K_M"
 # Models worth suggesting, with download sizes as Ollama lists them (approximate).
 SUGGESTED = [
@@ -474,6 +477,195 @@ def cancel_job(job_id):
 
 
 # FUNCTION 24
+def _check_url(url):
+    """A link DocuRAG may fetch: https, to a public host (not this machine or a private network)."""
+
+    from urllib.parse import urlparse
+    u = urlparse(url.strip())
+    if u.scheme != "https" or not u.hostname:
+        raise ValueError("Use a secure link that starts with https://.")
+    host = u.hostname.lower()
+    if network.is_local(host) or host.endswith((".local", ".internal")) or re.match(r"^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.", host):
+        raise ValueError("That link points to this machine or a private network.")
+
+    return u
+
+
+# FUNCTION 25
+def _quant(filename):
+    """The quantization in a GGUF file name ("Qwen3.5-4B-Q4_K_M.gguf" -> "Q4_K_M"), or None."""
+
+    m = QUANT.search(Path(filename).stem)
+
+    return m.group(1).upper() if m else None
+
+
+# FUNCTION 26
+def read_link(url):
+    """
+    Works out what a model link is, without fetching anything.
+
+    Returns:
+        A dict with kind: "hf-repo" (repo), "hf-file" (repo, file), "ollama" (name),
+        or "file" (url, filename) for a .gguf link anywhere else.
+
+    Raises:
+        ValueError: For a link that isn't one of these, or isn't allowed.
+    """
+
+    u = _check_url(url)
+    host, parts = u.hostname.lower(), [x for x in u.path.split("/") if x]
+    if host in ("huggingface.co", "www.huggingface.co", "hf.co"):
+        if len(parts) >= 2 and parts[0] not in ("datasets", "spaces", "docs", "api", "models"):
+            repo = f"{parts[0]}/{parts[1]}"
+            if len(parts) >= 5 and parts[2] in ("resolve", "blob") and parts[-1].lower().endswith(".gguf"):
+                return {"kind": "hf-file", "repo": repo, "file": "/".join(parts[4:]),
+                        "url": f"https://huggingface.co/{repo}/resolve/{parts[3]}/{'/'.join(parts[4:])}"}
+            return {"kind": "hf-repo", "repo": repo}
+        raise ValueError("That Hugging Face link isn't a model page.")
+    if host in ("ollama.com", "www.ollama.com"):
+        if len(parts) >= 2 and parts[0] == "library":
+            return {"kind": "ollama", "name": parts[1]}
+        if len(parts) >= 2 and parts[0] not in ("search", "blog", "download", "docs"):
+            return {"kind": "ollama", "name": f"{parts[0]}/{parts[1]}"}
+        raise ValueError("That Ollama link isn't a model page.")
+    if u.path.lower().endswith(".gguf"):
+        return {"kind": "file", "url": url.strip(), "filename": Path(u.path).name, "host": host}
+    raise ValueError("DocuRAG can use a Hugging Face model page, an Ollama model page, or a link to a .gguf file.")
+
+
+# FUNCTION 27
+def resolve_link(url):
+    """
+    What a model link offers: a Hugging Face page's GGUF files (with size, fit,
+    and a recommended one), an Ollama name to download, or a .gguf file's size.
+    Looks things up online, so internet access must be on.
+
+    Returns:
+        A dict: kind "choices" (repo, files, recommended), "pull" (name), or
+        "file" (url, filename, host, size, fit).
+    """
+
+    import httpx
+    import psutil
+    link = read_link(url)
+    if link["kind"] == "ollama":
+        return {"kind": "pull", "name": link["name"]}
+    if not network.internet_allowed():
+        raise ValueError("Internet access is off, so the link can't be looked up. Turn it on in Settings > Privacy.")
+    memory = psutil.virtual_memory().total
+    if link["kind"] in ("hf-repo", "hf-file"):
+        try:
+            with network.purpose(f"Looking up {link['repo']} on Hugging Face"):
+                r = httpx.get(f"{HF_API}{link['repo']}", params={"blobs": "true"}, timeout=15, follow_redirects=True)
+        except Exception as e:
+            raise ValueError(f"Couldn't reach Hugging Face ({type(e).__name__}).")
+        if r.status_code in (401, 403, 404):
+            raise ValueError(f"Hugging Face has no public model called {link['repo']} (it may be private or gated).")
+        if r.status_code != 200:
+            raise ValueError(f"Hugging Face answered with an error ({r.status_code}).")
+        files = []
+        for sib in r.json().get("siblings", []):
+            name = sib.get("rfilename", "")
+            if not name.lower().endswith(".gguf"):
+                continue
+            size = int((sib.get("lfs") or {}).get("size") or sib.get("size") or 0)
+            quant, split = _quant(name), bool(SPLIT.search(Path(name).stem))
+            files.append({"file": name, "size": size, "quant": quant, "fit": fit(size, memory) if size else None,
+                          "split": split, "usable": not split and (quant is not None or size > 0),
+                          "pull": f"hf.co/{link['repo']}:{quant}" if quant and not split else None,
+                          "url": f"https://huggingface.co/{link['repo']}/resolve/main/{name}"})
+        if link["kind"] == "hf-file":
+            one = next((f for f in files if f["file"] == link["file"]), None)
+            if one is None:
+                raise ValueError("That file isn't in the model page's list.")
+            files = [one]
+        if not files:
+            raise ValueError(f"{link['repo']} has no GGUF files, the format Ollama uses.")
+        files.sort(key=lambda f: f["size"])
+        good = [f for f in files if f["usable"] and f["fit"] == "comfortable"]
+        pick = next((f for f in reversed(good) if (f["quant"] or "").startswith("Q4_K_M")), None) or (good[-1] if good else None)
+
+        return {"kind": "choices", "repo": link["repo"], "files": files, "recommended": pick["file"] if pick else None, "memory": memory}
+    try:
+        with network.purpose(f"Checking a model file on {link['host']}"):
+            r = httpx.head(link["url"], timeout=15, follow_redirects=True)
+    except Exception as e:
+        raise ValueError(f"Couldn't reach {link['host']} ({type(e).__name__}).")
+    if r.status_code >= 400:
+        raise ValueError(f"{link['host']} answered with an error ({r.status_code}).")
+    size = int(r.headers.get("content-length") or 0)
+
+    return {"kind": "file", "url": link["url"], "filename": link["filename"], "host": link["host"],
+            "size": size, "fit": fit(size, memory) if size else None}
+
+
+# FUNCTION 28
+def start_link_download(url, name=None):
+    """
+    Downloads a .gguf file from a link itself (through DocuRAG's network guard),
+    beside Ollama's models, then adds it to Ollama; the downloaded copy is
+    deleted afterward. Follow it with import_status(); cancel_job() stops it.
+
+    Raises:
+        ValueError: If the link, the name, internet access, or free space won't do.
+    """
+
+    link = read_link(url)
+    if link["kind"] == "hf-file":
+        filename, fetch = Path(link["file"]).name, link["url"]
+    elif link["kind"] == "file":
+        filename, fetch = link["filename"], link["url"]
+    else:
+        raise ValueError("That link isn't a single .gguf file.")
+    if not network.internet_allowed():
+        raise ValueError("Internet access is off, so nothing can be downloaded. Turn it on in Settings > Privacy.")
+    model = (name or suggest_name(filename)).strip().lower()
+    if not NAME.match(model):
+        raise ValueError("Use a name with lowercase letters, digits, dots, dashes, or underscores (and optionally :tag).")
+    if _full(model) in {_full(r["model"]) for r in list_local()["models"]}:
+        raise ValueError(f"A model named {model} is already installed; choose another name.")
+    job = {"id": uuid.uuid4().hex, "kind": "link", "model": model, "state": "running", "step": "download",
+           "completed": 0, "total": 0, "size": 0, "message": None, "cancel": False}
+    _jobs[job["id"]] = job
+    target = upload_path(job["id"])
+
+    def run():
+        import httpx
+        host = _check_url(fetch).hostname
+        try:
+            with network.purpose(f"Downloading {filename} from {host}"):
+                with httpx.stream("GET", fetch, timeout=30, follow_redirects=True) as r:
+                    if r.status_code >= 400:
+                        raise OSError(f"{host} answered with an error ({r.status_code})")
+                    total = int(r.headers.get("content-length") or 0)
+                    job.update(total=total, size=total)
+                    free = shutil.disk_usage(_probe()).free
+                    if total and 2 * total + ROOM > free:
+                        raise OSError(f"not enough free space: it needs about {(2 * total + ROOM) / 1e9:.1f} GB "
+                                      f"while it's added, and {free / 1e9:.1f} GB is free")
+                    with open(target, "wb") as out:
+                        for chunk in r.iter_bytes():                  # as it arrives: live progress, prompt Cancel
+                            if job["cancel"]:
+                                job.update(state="cancelled", message="Download cancelled; nothing was added.")
+                                return
+                            out.write(chunk)
+                            job["completed"] += len(chunk)
+        except Exception as e:
+            job.update(state="error", message=f"The download stopped: {e}")
+            return
+        finally:
+            if job["state"] != "running":
+                target.unlink(missing_ok=True)
+        job["step"] = "copy"
+        _add_to_ollama(job, target, filename, delete_after=True)
+
+    threading.Thread(target=run, daemon=True).start()
+
+    return {k: v for k, v in job.items() if k != "cancel"}
+
+
+# FUNCTION 29
 def import_status(job_id):
     """An import job's state, or None for an unknown job."""
 
@@ -484,7 +676,7 @@ def import_status(job_id):
 
 ########################################################################
 # ___ SECTION 2: CLOUD MODELS ___
-# FUNCTION 25
+# FUNCTION 30
 def cloud_status(provider, model):
     """Whether a cloud model can answer right now, or why not (internet access, API key)."""
 
