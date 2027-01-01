@@ -42,6 +42,8 @@ function Badges({ f }: { f: DocFile }) {
     <span className="ml-2 inline-flex flex-shrink-0 gap-1 align-middle">
       {f.kind === "image" && <span className={badge}>Image</span>}
       {f.kind === "text" && <span className={badge}>{/\.(md|markdown)$/i.test(f.name) ? "Markdown" : "Text"}</span>}
+      {f.kind === "web" && <span className={badge}>Web page</span>}
+      {f.kind === "word" && <span className={badge}>Word</span>}
       {f.ocr && <span className={badge} title="Some or all of the text was read with OCR">OCR</span>}
       {f.password_protected && <span className={badge}>Protected</span>}
     </span>
@@ -64,7 +66,8 @@ const SORT_LABELS: [SortKey, string][] = [
 
 function matches(f: DocFile, q: Filters): boolean {
   if (q.query && !f.name.toLowerCase().includes(q.query.toLowerCase())) return false;
-  if (q.kind !== "all" && f.kind !== q.kind) return false;
+  // "Text and documents" covers text, Markdown, web pages, and Word files.
+  if (q.kind !== "all" && (q.kind === "text" ? !["text", "web", "word"].includes(f.kind) : f.kind !== q.kind)) return false;
   if (q.status === "ready" && f.status !== "indexed") return false;
   if (q.status === "locked" && f.status !== "locked") return false;
   if (q.status === "attention" && !["changed", "not_indexed", "missing"].includes(f.status)) return false;
@@ -335,7 +338,7 @@ export function Documents() {
               dragging ? "border-accent bg-accent/10" : "border-muted-foreground/30"
             }`}
           >
-            <p className="font-semibold">Drop PDFs, images, or text files here</p>
+            <p className="font-semibold">Drop PDFs, images, text, web pages, or Word files here</p>
             <p className="text-sm text-muted-foreground">or</p>
             <button
               type="button"
@@ -359,8 +362,8 @@ export function Documents() {
               }}
             />
             <p className="max-w-md text-xs text-muted-foreground">
-              PDFs, images (PNG, JPG, TIFF, WebP, BMP), and text or Markdown files (TXT, MD), up to 100 MB each. Scanned pages
-              and images are read with offline OCR. A file with the same name is replaced and re-indexed.
+              PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown (TXT, MD), web pages (HTML), and Word files (DOCX), up
+              to 100 MB each. Scanned pages and images are read with offline OCR. A file with the same name is replaced and re-indexed.
             </p>
           </div>
         </Panel>
@@ -426,7 +429,7 @@ export function Documents() {
                         { value: "all", label: "All" },
                         { value: "pdf", label: "PDFs" },
                         { value: "image", label: "Images" },
-                        { value: "text", label: "Text and Markdown" },
+                        { value: "text", label: "Text and documents" },
                       ]}
                       onChange={(kind) => setFilters({ ...filters, kind })}
                     />
@@ -582,7 +585,7 @@ export function Documents() {
                         >
                           {confirm === f.name ? "Click again to confirm" : f.status === "missing" ? "Remove from index" : "Delete"}
                         </button>
-                        {f.status !== "missing" && f.kind !== "text" && (
+                        {f.status !== "missing" && (f.kind === "pdf" || f.kind === "image") && (
                           <button
                             type="button"
                             disabled={!!busy}

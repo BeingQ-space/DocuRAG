@@ -647,7 +647,7 @@ export function ChatThread() {
           className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent/10 backdrop-blur-sm ${APPEAR}`}
         >
           <p className="rounded-xl bg-background/80 px-4 py-2 text-sm font-semibold text-accent">
-            Drop PDFs, images, or text files to add them to your library
+            Drop PDFs, images, text, web pages, or Word files to add them to your library
           </p>
         </div>
       )}

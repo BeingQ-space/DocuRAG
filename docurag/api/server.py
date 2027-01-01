@@ -571,7 +571,7 @@ def upload_documents(files: List[UploadFile] = File(...)):
         name = library.safe_document_name(f.filename)
         if name is None:
             results.append({"name": f.filename or "unnamed", "status": "rejected",
-                            "reason": "Only PDFs, images (PNG, JPG, TIFF, WebP, BMP), and text or Markdown files (TXT, MD) are accepted"})
+                            "reason": "Only PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown (TXT, MD), web pages (HTML), and Word files (DOCX) are accepted"})
             continue
         reason = library.save_document(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
         if reason:

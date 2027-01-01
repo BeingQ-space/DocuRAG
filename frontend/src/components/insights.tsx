@@ -560,6 +560,7 @@ function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }
               { label: "PDFs read with OCR", value: all.filter((d) => d.kind === "pdf" && d.ocr).length },
               { label: "Images", value: all.filter((d) => d.kind === "image").length },
               { label: "Text and Markdown", value: all.filter((d) => d.kind === "text").length },
+              { label: "Web pages and Word files", value: all.filter((d) => d.kind === "web" || d.kind === "word").length },
             ].filter((p) => p.value > 0)}
           />
           <Tiles
