@@ -36,3 +36,7 @@ for _name, _value in (
 from .core import network as _network  # noqa: E402  (after the switches above)
 
 _network.install()                     # Internet access switch: refuses outside connections when off
+
+from .core import keys as _keys  # noqa: E402
+
+_keys.load_into_environment()          # API keys saved in the macOS Keychain (Settings > Models & keys)

@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 16 classes, and 33 functions.
+P.S. File contains 3 sections, 18 classes, and 44 functions.
 """
 
 
@@ -39,7 +39,7 @@ from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from fastapi.middleware.trustedhost import TrustedHostMiddleware  # refuse requests for other host names
 from pydantic import BaseModel, Field  # request/response validation
 
-from ..core import agent, cache, export, library, models, network, protect, stats
+from ..core import agent, cache, export, keys, library, models, network, protect, stats
 from ..core import pipeline as rag
 
 
@@ -67,6 +67,7 @@ class Instructions(BaseModel):
 class AskRequest(BaseModel):
     """Body for POST/ask."""
     instructions: Optional[Instructions] = None # the user's own, from Settings > Answers
+    think: Optional[bool] = None # let a thinking model think first (Ollama); None uses OLLAMA_THINK
 
     question: str = Field(..., min_length=1, description="The question to answer.")
     top_k: int = Field(5, ge=1, le=10, description="Passages to retrieve.")
@@ -273,7 +274,9 @@ def _llm_kwargs(req):
         kwargs["provider"] = req.provider
     if req.model:
         kwargs["model"] = req.model
-    
+    if req.think is not None:
+        kwargs["think"] = req.think # Settings > Models & keys: let thinking models think
+
     return kwargs or None # None will use environment defaults
 
 
@@ -980,3 +983,136 @@ def default_instructions():
     """DocuRAG's own instructions for answers, to start your own from (Settings > Answers)."""
 
     return {"sourced": rag.SOURCED_INSTRUCTIONS, "freeform": rag.FREEFORM_INSTRUCTIONS, "max": rag.MAX_INSTRUCTIONS}
+
+
+# CLASS 17
+class ApiKey(BaseModel):
+    """Body for saving an API key. The key is stored, never returned or logged."""
+
+    key: str = Field(..., min_length=1, max_length=500)
+
+
+# FUNCTION 34
+@app.get("/keys")
+def list_keys():
+    """Where each cloud provider's API key comes from (secure store or .env), with its last four characters only."""
+
+    return keys.status()
+
+
+# FUNCTION 35
+@app.put("/keys/{provider}")
+def save_key(provider: str, body: ApiKey):
+    """Saves an API key in the operating system's secure store and uses it right away."""
+
+    try:
+        keys.save(provider, body.key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return keys.status()
+
+
+# FUNCTION 36
+@app.delete("/keys/{provider}")
+def remove_key(provider: str):
+    """Removes a stored API key; a key in .env, if there is one, is used again."""
+
+    try:
+        keys.remove(provider)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return keys.status()
+
+
+# FUNCTION 37
+@app.post("/keys/{provider}/check")
+def check_key(provider: str):
+    """Checks an API key with a minimal request to its provider (shown in the Network view)."""
+
+    return keys.check(provider)
+
+
+# FUNCTION 38
+@app.delete("/keys/{provider}/env")
+def remove_key_from_env(provider: str):
+    """Deletes a provider's key line from the .env file and stops using that key."""
+
+    try:
+        keys.remove_from_env_file(provider)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return keys.status()
+
+
+# FUNCTION 39
+@app.post("/keys/{provider}/reveal")
+def reveal_key(provider: str):
+    """The key in use for a provider, when the person at this machine asks to see or copy it."""
+
+    try:
+        return {"key": keys.reveal(provider)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# CLASS 18
+class ModelFile(BaseModel):
+    """Body for adding a model to Ollama from a GGUF file on this machine."""
+
+    path: str = Field(..., min_length=1, max_length=4096)
+    name: Optional[str] = Field(None, max_length=120)
+
+
+# FUNCTION 40
+@app.get("/models/local")
+def local_models():
+    """The models installed in Ollama, with whether each is awake (loaded) now."""
+
+    return models.list_local()
+
+
+# FUNCTION 41
+@app.post("/models/ollama/remove")
+def remove_local_model(body: OllamaModel):
+    """Deletes a model from Ollama, freeing its disk space."""
+
+    try:
+        models.remove_local(body.model)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Ollama couldn't remove {body.model}: {e}")
+
+    return models.list_local()
+
+
+# FUNCTION 42
+@app.post("/models/ollama/import")
+def import_model(body: ModelFile):
+    """Starts adding a model to Ollama from a GGUF file; poll /models/ollama/import/{id} for progress."""
+
+    try:
+        return models.start_import(body.path, body.name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# FUNCTION 43
+@app.get("/models/ollama/import/{job_id}")
+def import_progress(job_id: str):
+    """How an import is going: copying the file, creating the model, done, or the error."""
+
+    job = models.import_status(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No such import.")
+
+    return job
+
+
+# FUNCTION 44
+@app.get("/models/suggest-name")
+def suggest_model_name(path: str):
+    """A model name suggested from a file's name."""
+
+    return {"name": models.suggest_name(path)}

@@ -12,6 +12,7 @@ import { formatWhen, timeZones } from "./dates";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
 import { InstructionsSetting } from "./instructions-setting";
+import { ModelsAndKeys } from "./models-keys";
 
 
 const STORAGE_LIMIT = 5 * 1024 * 1024; // what browsers typically allow per site
@@ -61,6 +62,7 @@ type CacheItem = { key: string; label: string; detail: string; bytes: number | n
 const SECTIONS: [string, string, string][] = [
   ["appearance", "Appearance", "palette"],
   ["answers", "Answers", "answers"],
+  ["models", "Models & keys", "chip"],
   ["privacy", "Privacy", "shield"],
   ["documents", "Documents & index", "folder"],
   ["storage", "Storage & cache", "drive"],
@@ -458,6 +460,11 @@ export function Settings() {
               hint="Lists factual statements in an answer that carry no citation."
             />
             <InstructionsSetting />
+          </Panel>
+    ),
+    models: (
+          <Panel id="models" title="Models & keys" icon="chip" subtitle="Defaults for new chats, local models, and cloud API keys">
+            <ModelsAndKeys />
           </Panel>
     ),
     privacy: (

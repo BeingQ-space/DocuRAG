@@ -658,7 +658,7 @@ def needs_internet(provider=None, base_url=None):
 
 
 # FUNCTION 16
-def build_llm(provider=None, model=None, api_key=None, base_url=None):
+def build_llm(provider=None, model=None, api_key=None, base_url=None, think=None):
     """
     Builds a chat LLM (see _new_llm). When the provider is outside this machine,
     what each request sends is recorded in the network log.
@@ -667,7 +667,7 @@ def build_llm(provider=None, model=None, api_key=None, base_url=None):
         A LangChain chat model instance for the selected provider.
     """
 
-    llm = _new_llm(provider, model, api_key, base_url)
+    llm = _new_llm(provider, model, api_key, base_url, think)
     if needs_internet(provider, base_url):
         name = (provider or ("ollama" if USE_OLLAMA else "anthropic")).lower()
         label = getattr(llm, "model", None) or getattr(llm, "model_name", None) or model or name
@@ -677,7 +677,7 @@ def build_llm(provider=None, model=None, api_key=None, base_url=None):
 
 
 # FUNCTION 17
-def _new_llm(provider=None, model=None, api_key=None, base_url=None):
+def _new_llm(provider=None, model=None, api_key=None, base_url=None, think=None):
     """
     Builds a chat LLM. If no args, falls back to module env defaults.
     Integration packages are imported lazily so an uninstalled provider
@@ -703,7 +703,7 @@ def _new_llm(provider=None, model=None, api_key=None, base_url=None):
         name = model or OLLAMA_MODEL
         kwargs = {"model": name}
         if ollama_can_think(name):
-            kwargs["reasoning"] = OLLAMA_THINK       # sent to Ollama as "think"; other models get no setting
+            kwargs["reasoning"] = OLLAMA_THINK if think is None else bool(think)   # sent as "think"; Settings can override
         from . import models
         if models.keep_alive_value(name) is not None:
             kwargs["keep_alive"] = models.keep_alive_value(name)   # so answers don't reset a keep-loaded choice

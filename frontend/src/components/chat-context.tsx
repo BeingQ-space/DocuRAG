@@ -189,6 +189,7 @@ type ChatState = {
   inspectCitation: (versionId: string, index: number) => void;
   clearInspect: () => void;
   providers: ProviderInfo[] | null;
+  reloadModels: () => void; // after a model is added or removed
   modelsError: boolean;
   selection: Selection | null;
   setSelection: (value: Selection) => void;
@@ -479,6 +480,8 @@ export type Settings = {
   railLowerTab: RailTab; // the lower half's tab when split
   instructionsMode: "off" | "add" | "replace"; // your own instructions (Settings > Answers)
   instructionsText: string;
+  defaultModel: Selection | null; // the model new chats start with; null: the one used last
+  think: boolean; // let thinking models (e.g. Qwen3.5) think before answering; slower
 };
 
 const DEFAULT_CHATS: SavedChats = {
@@ -518,6 +521,8 @@ const DEFAULT_SETTINGS: Settings = {
   railLowerTab: "Citations",
   instructionsMode: "off",
   instructionsText: "",
+  defaultModel: null,
+  think: false,
 };
 
 // Answers still pending when the page closed can never arrive; say so.
@@ -620,6 +625,11 @@ export function reviveSettings(raw: unknown): Settings | null {
     railLowerTab: r.railLowerTab === "Trace" || r.railLowerTab === "Backend" || r.railLowerTab === "Controls" ? r.railLowerTab : "Citations",
     instructionsMode: r.instructionsMode === "add" || r.instructionsMode === "replace" ? r.instructionsMode : "off",
     instructionsText: typeof r.instructionsText === "string" ? r.instructionsText.slice(0, 4000) : "",
+    defaultModel:
+      r.defaultModel && typeof r.defaultModel.provider === "string" && typeof r.defaultModel.model === "string"
+        ? { provider: r.defaultModel.provider, model: r.defaultModel.model }
+        : null,
+    think: bool(r.think, DEFAULT_SETTINGS.think),
   };
 }
 
@@ -663,6 +673,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [railTab, setRailTab] = useState<RailTab>("Trace");
   const [inspected, setInspected] = useState<Inspected | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
+  const [modelsVersion, setModelsVersion] = useState(0); // bump to reload the model list
   const [modelsError, setModelsError] = useState(false);
   const [focus, setFocus] = useState<Focus | null>(null);
   const nonce = useRef(1);
@@ -700,7 +711,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [modelsVersion]);
 
   const active = conversations.find((c) => c.id === activeId) ?? conversations[0];
   const messages = pathMessages(active.root);
@@ -710,6 +721,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }
 
   function newChat() {
+    // New chats start with the default model, if one is chosen and available.
+    if (settings.defaultModel && providers && isUsable(settings.defaultModel, providers)) setSetting("selection", settings.defaultModel);
     if (!active.root) return; // already on an empty chat
     const id = makeId("chat");
     const freeform = settings.newChatFreeform;
@@ -771,6 +784,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           ...(selection ?? {}),
           history,
           route: settings.smallTalk,
+          think: settings.think,
           ...(settings.instructionsMode !== "off" && settings.instructionsText.trim()
             ? { instructions: { mode: settings.instructionsMode, text: settings.instructionsText } }
             : {}),
@@ -960,6 +974,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         modelsError,
         selection,
         setSelection: (v) => setSetting("selection", v),
+        reloadModels: () => setModelsVersion((v) => v + 1),
         agentic,
         setAgentic: (v) => setSetting("agentic", v),
         topK,

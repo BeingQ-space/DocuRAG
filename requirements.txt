@@ -66,7 +66,9 @@ colorama==0.4.6 ; os_name == 'nt' or sys_platform == 'win32'
 colorlog==6.12.0
     # via rapidocr
 cryptography==51.0.1
-    # via docu-rag
+    # via
+    #   docu-rag
+    #   secretstorage
 distro==1.9.0
     # via langsmith
 docstring-parser==0.18.0
@@ -157,6 +159,16 @@ idna==3.20
     #   yarl
 importlib-resources==7.1.0
     # via chromadb
+jaraco-classes==3.4.0
+    # via keyring
+jaraco-context==6.1.2
+    # via keyring
+jaraco-functools==4.6.0
+    # via keyring
+jeepney==0.9.0 ; sys_platform == 'linux'
+    # via
+    #   keyring
+    #   secretstorage
 jinja2==3.1.6
     # via gradio
 jiter==0.17.0
@@ -169,6 +181,8 @@ jsonschema==4.26.0
     # via chromadb
 jsonschema-specifications==2025.9.1
     # via jsonschema
+keyring==25.7.0
+    # via docu-rag
 kubernetes==36.0.3
     # via chromadb
 langchain==1.4.3
@@ -234,6 +248,10 @@ mmh3==5.3.1
     # via
     #   chromadb
     #   fastembed
+more-itertools==11.2.1
+    # via
+    #   jaraco-classes
+    #   jaraco-functools
 multidict==6.9.1
     # via
     #   aiohttp
@@ -381,6 +399,8 @@ python-multipart==0.0.32
     #   gradio
 pytz==2026.4
     # via gradio
+pywin32-ctypes==0.2.3 ; sys_platform == 'win32'
+    # via keyring
 pyyaml==6.0.3
     # via
     #   chromadb
@@ -423,6 +443,8 @@ rpds-py==2026.6.3
     #   referencing
 safehttpx==0.1.7
     # via gradio
+secretstorage==3.5.0 ; sys_platform == 'linux'
+    # via keyring
 semantic-version==2.10.0
     # via gradio
 shapely==2.2.0
