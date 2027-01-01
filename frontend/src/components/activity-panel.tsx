@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { scrollWithin } from "./scroll";
 import { SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
@@ -17,14 +17,36 @@ function searchHow(passages: Passage[]): string {
 const TABS: RailTab[] = ["Trace", "Citations", "Backend", "Controls"];
 
 export function ActivityPanel() {
-  const { lastResult, inspectedResult, inspected, clearInspect, railTab: tab, setRailTab: setTab, railCollapsed: collapsed, setRailCollapsed } =
+  const { lastResult, inspectedResult, inspected, clearInspect, railTab: tab, setRailTab: setTab, railCollapsed: collapsed, setRailCollapsed, prefs, setPref } =
     useChat();
   // A clicked citation shows that answer's details; otherwise the latest answer's.
   const result = inspectedResult ?? lastResult;
   const highlight = inspectedResult && inspected ? { index: inspected.index, nonce: inspected.nonce } : null;
+  const split = prefs.railSplit && !collapsed;
+  const lower = prefs.railLowerTab;
   const fade = `transition-opacity duration-200 motion-reduce:transition-none ${
     collapsed ? "pointer-events-none opacity-0" : "opacity-100"
   }`;
+
+  // The halves never show the same tab: when something else (a clicked citation)
+  // moves the upper half onto the lower half's tab, the lower half takes the old one.
+  const prevUpper = useRef(tab);
+  useEffect(() => {
+    if (split && tab === lower && prevUpper.current !== tab) setPref("railLowerTab", prevUpper.current);
+    prevUpper.current = tab;
+  }, [tab, split, lower, setPref]);
+
+  function pickUpper(t: RailTab) {
+    if (split && t === lower) setPref("railLowerTab", tab); // swap
+    setTab(t);
+  }
+  function pickLower(t: RailTab) {
+    if (t === tab) setTab(lower); // swap
+    setPref("railLowerTab", t);
+  }
+
+  const body = (t: RailTab) =>
+    t === "Trace" ? <TraceTab result={result} /> : t === "Citations" ? <CitationsTab result={result} highlight={highlight} /> : t === "Backend" ? <BackendTab result={result} /> : <ControlsTab />;
 
   return (
     <aside
@@ -34,7 +56,7 @@ export function ActivityPanel() {
       }`}
     >
       {/* Fixed-width contents: the panel's width animates and clips them. */}
-      <div className="flex min-h-0 w-[300px] flex-1 flex-col gap-5 overflow-y-auto p-5">
+      <div className={`flex min-h-0 w-[300px] flex-1 flex-col gap-5 p-5 ${split ? "overflow-hidden" : "overflow-y-auto"}`}>
         <div className="-ml-2.5 flex items-center gap-3">
           <button
             type="button"
@@ -56,52 +78,83 @@ export function ActivityPanel() {
               <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
-          <h2 inert={collapsed} className={`text-sm font-bold ${fade}`}>
+          <h2 inert={collapsed} className={`flex-1 text-sm font-bold ${fade}`}>
             Activity
           </h2>
+          <button
+            type="button"
+            inert={collapsed}
+            onClick={() => setPref("railSplit", !prefs.railSplit)}
+            aria-pressed={prefs.railSplit}
+            aria-label={prefs.railSplit ? "Show one view" : "Split into two views"}
+            title={prefs.railSplit ? "Show one view" : "Split into two views, one above the other"}
+            className={`rounded-lg p-1.5 transition-colors ${fade} ${prefs.railSplit ? "bg-accent/15 text-accent" : "text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"}`}
+          >
+            <Icon name="split" />
+          </button>
         </div>
 
-        {/* Same segmented style as the Chat | Terminal switch, in four equal columns. */}
-        <div
-          role="tablist"
-          aria-label="Activity view"
-          inert={collapsed}
-          className={`glass grid grid-cols-4 gap-0.5 rounded-xl p-0.5 ${fade}`}
-        >
-          {TABS.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={`rounded-lg px-1 py-1.5 text-xs transition-colors duration-200 motion-reduce:transition-none ${
-                tab === t
-                  ? "bg-accent font-bold text-on-accent"
-                  : "font-semibold text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t}
+        {inspectedResult && inspectedResult !== lastResult && (
+          <p inert={collapsed} className={`flex items-center justify-between gap-2 rounded-lg bg-accent/10 px-2.5 py-1.5 text-xs ${fade}`}>
+            <span className="text-muted-foreground">Showing an earlier answer</span>
+            <button type="button" onClick={clearInspect} className="font-semibold text-accent">
+              Show latest
             </button>
-          ))}
-        </div>
+          </p>
+        )}
 
-        <div inert={collapsed} className={fade}>
-          {inspectedResult && inspectedResult !== lastResult && (
-            <p className="mb-3 flex items-center justify-between gap-2 rounded-lg bg-accent/10 px-2.5 py-1.5 text-xs">
-              <span className="text-muted-foreground">Showing an earlier answer</span>
-              <button type="button" onClick={clearInspect} className="font-semibold text-accent">
-                Show latest
-              </button>
-            </p>
-          )}
-          {tab === "Trace" && <TraceTab result={result} />}
-          {tab === "Citations" && <CitationsTab result={result} highlight={highlight} />}
-          {tab === "Backend" && <BackendTab result={result} />}
-          {tab === "Controls" && <ControlsTab />}
-        </div>
+        {split ? (
+          <div className="flex min-h-0 flex-1 flex-col gap-4">
+            {([["upper", tab, pickUpper], ["lower", lower, pickLower]] as const).map(([half, value, pick]) => (
+              <section
+                key={half}
+                aria-label={half === "upper" ? "Upper view" : "Lower view"}
+                className={`flex min-h-0 flex-1 basis-0 flex-col gap-2.5 ${half === "lower" ? "border-t border-muted-foreground/15 pt-4" : ""}`}
+              >
+                <Tabs value={value} onPick={pick} label={half === "upper" ? "Upper view" : "Lower view"} compact />
+                <div className="min-h-0 flex-1 overflow-y-auto pr-1">{body(value)}</div>
+              </section>
+            ))}
+          </div>
+        ) : (
+          <>
+            <Tabs value={tab} onPick={pickUpper} label="Activity view" inert={collapsed} className={fade} />
+            <div inert={collapsed} className={fade}>
+              {body(tab)}
+            </div>
+          </>
+        )}
       </div>
     </aside>
+  );
+}
+
+// Same segmented style as the Chat | Terminal switch, in four equal columns.
+function Tabs({ value, onPick, label, compact = false, inert, className = "" }: {
+  value: RailTab;
+  onPick: (t: RailTab) => void;
+  label: string;
+  compact?: boolean;
+  inert?: boolean;
+  className?: string;
+}) {
+  return (
+    <div role="tablist" aria-label={label} inert={inert} className={`glass grid grid-cols-4 gap-0.5 rounded-xl p-0.5 ${className}`}>
+      {TABS.map((t) => (
+        <button
+          key={t}
+          type="button"
+          role="tab"
+          aria-selected={value === t}
+          onClick={() => onPick(t)}
+          className={`rounded-lg px-1 ${compact ? "py-1" : "py-1.5"} text-xs transition-colors duration-200 motion-reduce:transition-none ${
+            value === t ? "bg-accent font-bold text-on-accent" : "font-semibold text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {t}
+        </button>
+      ))}
+    </div>
   );
 }
 

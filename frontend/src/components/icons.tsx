@@ -30,6 +30,16 @@ const PATHS: Record<string, ReactNode> = {
   file: <path d="M6 3h8l4 4v14H6V3zM14 3v4h4" />,
   check: <path d="M5 12l5 5 9-10" />,
   share: <path d="M12 3v12M8 7l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7" />,
+  globe: <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3.6 9h16.8M3.6 15h16.8M12 3c2.4 2.4 3.6 5.4 3.6 9s-1.2 6.6-3.6 9M12 3c-2.4 2.4-3.6 5.4-3.6 9s1.2 6.6 3.6 9" />,
+  "globe-off": <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3.6 9h16.8M3.6 15h16.8M12 3c2.4 2.4 3.6 5.4 3.6 9s-1.2 6.6-3.6 9M12 3c-2.4 2.4-3.6 5.4-3.6 9s1.2 6.6 3.6 9M3 3l18 18" />,
+  "arrow-out": <path d="M7 17L17 7M9 7h8v8" />,
+  "arrow-in": <path d="M17 7L7 17M15 17H7V9" />,
+  blocked: <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM5.6 5.6l12.8 12.8" />,
+  switch: <path d="M7 17h10a5 5 0 0 0 0-10H7a5 5 0 0 0 0 10zM7 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4z" />,
+  download: <path d="M12 4v11M8 11l4 4 4-4M5 19h14" />,
+  trash: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />,
+  split: <path d="M5 4h14v16H5V4zM5 12h14" />,
+  lock: <path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6v-9z" />,
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {

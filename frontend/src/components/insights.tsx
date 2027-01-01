@@ -6,6 +6,7 @@ import { BarList, Columns, Donut, SplitBar, Sparkline } from "./charts";
 import { fetchDocuments, type DocFile } from "./documents-api";
 import { useNow } from "./time-ago";
 import { API_URL, PROVIDER_LABEL, useChat, type Conversation, type Turn } from "./chat-context";
+import { NetworkCard } from "./network";
 
 // ---------- shapes returned by GET /stats ----------
 
@@ -669,6 +670,7 @@ export function Insights() {
             <ActivityCard a={answers} show={prefs.showActivity} />
           </div>
           <div className="flex flex-col gap-6">
+            <NetworkCard />
             <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} />
             <LibraryCard docs={docs} names={prefs.showDocNames} />
             <ModelChartCard u={usage} />

@@ -17,8 +17,9 @@
 DocuRAG: private, cited answers from your own documents.
 
 Importing the package first turns off the usage telemetry that some libraries
-send by default (Chroma, Hugging Face, Gradio), before any of them is loaded.
-A value you set yourself in the environment is kept.
+send by default (Chroma, Hugging Face, Gradio), before any of them is loaded
+(a value you set yourself in the environment is kept), then puts the network
+guard in place, which refuses outside connections when internet access is off.
 """
 
 
@@ -31,3 +32,7 @@ for _name, _value in (
     ("DO_NOT_TRACK", "1"),                  # libraries that follow the common opt-out
 ):
     os.environ.setdefault(_name, _value)
+
+from .core import network as _network  # noqa: E402  (after the switches above)
+
+_network.install()                     # Internet access switch: refuses outside connections when off

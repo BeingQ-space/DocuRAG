@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 11 classes, and 21 functions.
+P.S. File contains 3 sections, 13 classes, and 24 functions.
 """
 
 
@@ -33,7 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from fastapi.middleware.trustedhost import TrustedHostMiddleware  # refuse requests for other host names
 from pydantic import BaseModel, Field  # request/response validation
 
-from ..core import agent, cache, export, library, protect, stats
+from ..core import agent, cache, export, library, network, protect, stats
 from ..core import pipeline as rag
 
 
@@ -285,12 +285,36 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1", "::1", "[::1]"] + [
     h.strip() for h in os.environ.get("DOCURAG_ALLOWED_HOSTS", "").split(",") if h.strip()]
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
+
+# CLASS 12
+class IncomingLog:
+    """ASGI middleware: records requests refused for a foreign host name, and requests from other addresses."""
+
+    def __init__(self, app_):
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            headers = dict(scope.get("headers") or [])
+            host = headers.get(b"host", b"").decode("latin-1").rsplit(":", 1)[0].strip("[]")
+            client = (scope.get("client") or ("", 0))[0]
+            if host and host not in [h.strip("[]") for h in ALLOWED_HOSTS]:
+                network.record("incoming", "refused", host=host, purpose=f"Request for {host} refused: not this machine's name",
+                               detail={"from": client, "path": scope.get("path")})
+            elif client and not network.is_local(client) and client != "testclient":
+                network.record("incoming", "allowed", host=client, purpose="Request from another address (for example Docker's network)",
+                               detail={"path": scope.get("path")})
+        await self.app(scope, receive, send)
+
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],  # the web app
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(IncomingLog)    # outermost: sees refused requests too
 
 
 # FUNCTION 4
@@ -339,6 +363,10 @@ def ask(req: AskRequest):
         HTTPException: 409 if nothing is indexed (Sourced mode), 500 if answering fails.
     """
 
+    kwargs = _llm_kwargs(req) or {}
+    if rag.needs_internet(kwargs.get("provider"), kwargs.get("base_url")) and not network.internet_allowed():
+        raise HTTPException(status_code=409, detail="Internet access is off, and this model needs it. "
+                            "Choose a local model, or turn internet access on in Settings > Privacy.")
     if req.mode != "freeform" and not rag.chroma_collection_is_nonempty():
         raise HTTPException(
             status_code=409,
@@ -422,11 +450,13 @@ def list_models():
         if importlib.util.find_spec(package) is None:
             continue # not installed, nothing to offer
         has_key = bool(os.environ.get(key_var))
+        online = network.internet_allowed()
         keyed.append({
             "provider": provider,
-            "available": has_key,
+            "available": has_key and online,
             "models": [rag.PROVIDER_DEFAULT_MODEL[provider]],
-            "note": None if has_key else f"{key_var} not set",
+            "note": "Internet access is off" if not online else (None if has_key else f"{key_var} not set"),
+            "needs_internet": True,
         })
 
     try:
@@ -753,3 +783,42 @@ def export_pdf(req: ExportRequest):
 
     return Response(content=data, media_type="application/pdf",
                     headers={"Content-Disposition": "attachment; filename=\"docurag-chat.pdf\""})
+
+
+# CLASS 13
+class NetworkSetting(BaseModel):
+    """Body for PUT /network."""
+
+    internet: bool
+
+
+# FUNCTION 22
+@app.get("/network")
+def get_network():
+    """
+    The network guard's state: whether internet access is on, counts, the log of
+    outside connections and requests (with what was sent), and what the operating
+    system reports for this process (where it listens, open outside connections).
+    """
+
+    return {**network.summary(), "events": network.events(), "os": network.os_view()}
+
+
+# FUNCTION 23
+@app.put("/network")
+def put_network(body: NetworkSetting):
+    """Turns internet access on or off for DocuRAG (saved for next time), then returns the state."""
+
+    network.set_internet(body.internet)
+
+    return get_network()
+
+
+# FUNCTION 24
+@app.delete("/network/log")
+def clear_network_log():
+    """Empties the network log; the Internet access setting stays as it is."""
+
+    network.clear()
+
+    return get_network()

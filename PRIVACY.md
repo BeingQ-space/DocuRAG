@@ -10,6 +10,7 @@ DocuRAG answers questions from your own documents on your own machine. This page
 - **Models are downloaded once**, the first time they're used; after that DocuRAG loads them from disk without contacting anyone.
 - **No usage telemetry.** DocuRAG turns off the telemetry that some of its libraries send by default.
 - **Nothing on the internet can connect to DocuRAG.** It listens on this machine only.
+- **One switch turns off every outside connection**, and a Network view shows each one that does happen, including exactly what was sent.
 
 ## What DocuRAG stores, and where
 
@@ -20,6 +21,7 @@ DocuRAG answers questions from your own documents on your own machine. This page
 | The manifest | `pdf_db/manifest.json` | File names, fingerprints, and when each was added and indexed; dates are shown only if you turn them on in Settings > Privacy |
 | Chats and settings | Your browser's storage, in this browser only | Never sent to the API except the conversation needed for the question you're asking; clearing the browser's site data removes them |
 | API keys | `.env` in the project folder | Ignored by Git, so it's never committed |
+| Your Internet access choice | `.docurag/network.json` | Just the on or off setting; the connection log is kept in memory only |
 | Downloaded models | fastembed's folder in your system's temporary folder; Ollama's in `~/.ollama` | Settings > Storage & cache shows and removes DocuRAG's |
 | Evaluation reports | `evals/results/` | Questions, scores, and the commit; no dates |
 | Exports you make | Where you save them | Chat transcripts and PDFs carry no dates, in their text or their file metadata |
@@ -67,6 +69,19 @@ You don't have to take this page's word for it:
 - **Watch live.** `nettop -P` in Terminal shows network traffic per app as it happens (press `q` to quit).
 - **Use a firewall.** [LuLu](https://objective-see.org/products/lulu.html), free and open source, asks before any app connects to the internet and can block DocuRAG entirely. With a local model and your models downloaded, DocuRAG should keep working with every connection blocked; if something stops working, that's a bug worth reporting.
 
-## Coming next
+## The Internet access switch and the Network view
 
-An **Internet access** switch in Settings > Privacy, which blocks every outside connection from DocuRAG's API at the network level, and a **Network** view that shows each connection live: where it went, why, how much was sent, and what.
+**Settings > Privacy > Internet access** decides whether DocuRAG may connect outside this machine at all. Turned off, DocuRAG's server refuses every outside connection and every outside name lookup (so not even your DNS server hears where it would have gone), and Hugging Face downloads switch to offline. Cloud models and model downloads then stop working, with a message saying why; a local model through Ollama and everything else keep working. The choice is saved in `.docurag/network.json` and applies to everything DocuRAG runs: the API, the Gradio UI, and the evaluation tools. `INTERNET=off` in `.env` sets the starting value before you've chosen.
+
+**Insights > Network** shows, live:
+
+- every outside connection DocuRAG's server made, where it went and why ("Anthropic (cloud model)", "Downloading a model from Hugging Face");
+- for each request to a cloud model, **exactly what was sent**: the instructions, your question, the passages, and the earlier conversation, with the number of characters;
+- every attempt the switch blocked, and every request refused because it wasn't addressed to this machine;
+- what the **operating system** reports for DocuRAG's server right now: the addresses it listens on (marked "this machine only" when they are) and any open connection outside, flagged if the guard's log doesn't account for it.
+
+The **header** shows Online or Offline at a glance, with this session's outside activity, and links to the Network view. When a cloud model is selected and access is off, its badge turns amber and says why.
+
+The log lives in the server's memory for the current session only: it's never written to disk, and restarting DocuRAG clears it. You can also clear it yourself (the trash icon on the Network card), or download it as text or data; the download leaves out times, like DocuRAG's other exports. In the card, DocuRAG's own instructions to the model are boxed and closed by default, since they're the same for every request; the download includes them in full.
+
+**What this covers, and what it doesn't.** The switch works inside DocuRAG's server process, where all of DocuRAG's own network traffic happens. Ollama and your browser are separate programs, with their own behavior. Code with its own network stack isn't stopped by a guard like this; with access off nothing in DocuRAG should start such code, and the operating system's view in the Network card would show its connection anyway. For an independent check, use the tools under "Check it yourself".

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { API_URL, useChat } from "./chat-context";
+import { useNetwork } from "./network";
 
 type Health = "checking" | "online" | "no-index" | "offline";
 
@@ -16,6 +17,9 @@ const DOT: Record<Health, string> = {
 export function StatusBadge() {
   const { selection } = useChat();
   const [health, setHealth] = useState<Health>("checking");
+  const { state: net } = useNetwork();
+  // A cloud model can't answer while internet access is off (local Ollama can).
+  const blocked = health === "online" && !!selection && net?.internet === false && selection.provider !== "ollama";
 
   useEffect(() => {
     let cancelled = false;
@@ -44,9 +48,14 @@ export function StatusBadge() {
   }[health];
 
   return (
-    <span role="status" className="glass flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-bold">
-      <span aria-hidden="true" className={`h-2 w-2 rounded-full ${DOT[health]}`} />
+    <span
+      role="status"
+      title={blocked ? `${selection?.model} needs internet access, which is off. Choose a local model, or turn access on in Settings > Privacy.` : undefined}
+      className="glass flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-bold"
+    >
+      <span aria-hidden="true" className={`h-2 w-2 rounded-full ${blocked ? "bg-amber-500" : DOT[health]}`} />
       {label}
+      {blocked && <span className="sr-only">: needs internet access, which is off</span>}
     </span>
   );
 }

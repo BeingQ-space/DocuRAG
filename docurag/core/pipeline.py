@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 2 classes, 49 functions, and one main.
+P.S. File contains 5 sections, 2 classes, 51 functions, and one main.
 """
 
 
@@ -49,6 +49,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_ollama import ChatOllama
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from . import network
 
 ########################################################################
 load_dotenv() # loads the .env file
@@ -267,12 +269,15 @@ def load_offline_first(load):
     except Exception:
         pass                                                # not downloaded yet (or unreadable)
     finally:
-        if saved is None:
+        if saved is None and network.internet_allowed():
             os.environ.pop("HF_HUB_OFFLINE", None)
-        else:
+        elif saved is not None:
             os.environ["HF_HUB_OFFLINE"] = saved
-
-    return load(False)
+    if not network.internet_allowed():
+        raise RuntimeError("This model isn't downloaded yet, and internet access is off. "
+                           "Turn it on in Settings > Privacy to download it, or choose a model you have.")
+    with network.purpose("Downloading a model from Hugging Face"):
+        return load(False)
 
 
 # FUNCTION 7
@@ -597,7 +602,51 @@ def ollama_can_think(model):
 
 
 # FUNCTION 15
+def needs_internet(provider=None, base_url=None):
+    """
+    Whether a model provider is reached outside this machine: cloud providers,
+    and Ollama or an OpenAI-compatible server when they run on another computer.
+
+    Args:
+        provider: Provider key; the default provider when omitted.
+        base_url: The OpenAI-compatible server's address, if that's the provider.
+
+    Returns:
+        True if using it needs internet access.
+    """
+
+    from urllib.parse import urlparse
+    provider = (provider or ("ollama" if USE_OLLAMA else "anthropic")).lower()
+    if provider == "ollama":
+        host = os.environ.get("OLLAMA_HOST", "127.0.0.1")
+        return not network.is_local(urlparse(host if "://" in host else "http://" + host).hostname)
+    if provider == "openai_compatible":
+        return not network.is_local(urlparse(base_url or "").hostname)
+
+    return True
+
+
+# FUNCTION 16
 def build_llm(provider=None, model=None, api_key=None, base_url=None):
+    """
+    Builds a chat LLM (see _new_llm). When the provider is outside this machine,
+    what each request sends is recorded in the network log.
+
+    Returns:
+        A LangChain chat model instance for the selected provider.
+    """
+
+    llm = _new_llm(provider, model, api_key, base_url)
+    if needs_internet(provider, base_url):
+        name = (provider or ("ollama" if USE_OLLAMA else "anthropic")).lower()
+        label = getattr(llm, "model", None) or getattr(llm, "model_name", None) or model or name
+        llm.callbacks = [network.RequestLog(name, label)]
+
+    return llm
+
+
+# FUNCTION 17
+def _new_llm(provider=None, model=None, api_key=None, base_url=None):
     """
     Builds a chat LLM. If no args, falls back to module env defaults.
     Integration packages are imported lazily so an uninstalled provider
@@ -672,7 +721,7 @@ def build_llm(provider=None, model=None, api_key=None, base_url=None):
 
 
 # ___ SECTION 4: RETRIEVAL & ANSWERING ___
-# FUNCTION 16
+# FUNCTION 18
 def format_retrieval_context(docs, numbers=None):
     """
     Formats retrieved chunks into a numbered context block for the prompt.
@@ -699,7 +748,7 @@ def format_retrieval_context(docs, numbers=None):
     return "\n\n".join(blocks)
 
 
-# FUNCTION 17
+# FUNCTION 19
 def docs_citations(docs):
     """
     Builds the numbered citation list aligned with the prompt's [n] markers.
@@ -720,7 +769,7 @@ def docs_citations(docs):
     return out
 
 
-# FUNCTION 18
+# FUNCTION 20
 def _keyword_tokens(text):
     """
     Words for keyword search: lowercased, common words dropped. Terms like
@@ -743,7 +792,7 @@ _STOPWORDS = set("""a an and are as at be by can do does for from has have how i
 that the their there these this to was what when where which who why will with you your""".split())
 
 
-# FUNCTION 19
+# FUNCTION 21
 def keyword_search(query, n):
     """
     Keyword (BM25) search over every stored chunk. The index is rebuilt only
@@ -798,7 +847,7 @@ def keyword_search(query, n):
     return out
 
 
-# FUNCTION 20
+# FUNCTION 22
 def fuse_results(dense, keyword, k=60):
     """
     Merges meaning and keyword results with reciprocal rank fusion: each list
@@ -829,7 +878,7 @@ def fuse_results(dense, keyword, k=60):
     return [docs[kk] for kk in order]
 
 
-# FUNCTION 21
+# FUNCTION 23
 def rerank(query, docs, model):
     """
     Rescores chunks with a local cross-encoder (fastembed, no PyTorch), which
@@ -851,7 +900,7 @@ def rerank(query, docs, model):
     return sorted(docs, key=lambda d: d.metadata["rerank_score"], reverse=True)
 
 
-# FUNCTION 22
+# FUNCTION 24
 def retrieve_top_k(query: str, k: int = 5):
     """
     Finds the k chunks that best match the query: by meaning (embeddings), and
@@ -881,7 +930,7 @@ def retrieve_top_k(query: str, k: int = 5):
     return docs[:k]
 
 
-# FUNCTION 23
+# FUNCTION 25
 def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False,
                           history=None, route: bool = False):
     """
@@ -1000,7 +1049,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     return answer_text, citations, docs
 
 
-# FUNCTION 24
+# FUNCTION 26
 def display_page(metadata):
     """
     Converts a chunk's stored page number into the one a reader sees.
@@ -1018,7 +1067,7 @@ def display_page(metadata):
     return page + 1 if isinstance(page, int) else "unknown"
 
 
-# FUNCTION 25
+# FUNCTION 27
 def response_meta(responses):
     """
     Collects what the provider itself reported about one or more model calls,
@@ -1053,7 +1102,7 @@ def response_meta(responses):
     return meta
 
 
-# FUNCTION 26
+# FUNCTION 28
 def history_messages(history):
     """
     Turns earlier (question, answer) pairs into chat messages for the model.
@@ -1080,7 +1129,7 @@ def history_messages(history):
     return msgs
 
 
-# FUNCTION 27
+# FUNCTION 29
 def condense_question(llm, history, question):
     """
     Rewrites a follow-up (e.g. "turn that into bullet points") into a standalone
@@ -1115,7 +1164,7 @@ def condense_question(llm, history, question):
     return (query or question), resp
 
 
-# FUNCTION 28
+# FUNCTION 30
 def remove_chunks(source_name):
     """
     Deletes every chunk that came from one PDF, using a direct PersistentClient
@@ -1144,7 +1193,7 @@ def remove_chunks(source_name):
     return len(ids)
 
 
-# FUNCTION 29
+# FUNCTION 31
 def clean_answer(text):
     """
     Removes context labels a model sometimes copies into its answer, such as
@@ -1161,7 +1210,7 @@ def clean_answer(text):
     return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
 
 
-# FUNCTION 30
+# FUNCTION 32
 def message_text(resp):
     """
     Plain text of a model reply, whether it came as a string or as content blocks.
@@ -1181,7 +1230,7 @@ def message_text(resp):
     return str(content).strip()
 
 
-# FUNCTION 31
+# FUNCTION 33
 def plan_message(llm, history, question):
     """
     Decides in one quick call whether a message needs a document search, and
@@ -1258,7 +1307,7 @@ def plan_message(llm, history, question):
     return "search", (query or question), resp
 
 
-# FUNCTION 32
+# FUNCTION 34
 def chat_reply(llm, history, question):
     """
     Answers a message that needs no document search (small talk, questions
@@ -1300,7 +1349,7 @@ def chat_reply(llm, history, question):
     ])
 
 
-# FUNCTION 33
+# FUNCTION 35
 def join_soft_breaks(text):
     """
     Rejoins the line breaks a PDF puts at the end of every printed line, so the
@@ -1320,7 +1369,7 @@ def join_soft_breaks(text):
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
-# FUNCTION 34
+# FUNCTION 36
 def chunking_settings():
     """
     The settings an index depends on, as one comparable dict: chunking and the
@@ -1334,7 +1383,7 @@ def chunking_settings():
             "embedding": f"{EMBEDDING_BACKEND.lower()}:{EMBEDDING_MODEL}"}
 
 
-# FUNCTION 35
+# FUNCTION 37
 def load_chunking():
     """
     The chunking settings the index was built with, saved next to the index.
@@ -1349,7 +1398,7 @@ def load_chunking():
         return None
 
 
-# FUNCTION 36
+# FUNCTION 38
 def save_chunking():
     """Records the current chunking settings next to the index."""
 
@@ -1357,7 +1406,7 @@ def save_chunking():
     (CHROMA_PATH / CHUNKING_FILE).write_text(json.dumps(chunking_settings()), encoding="utf-8")
 
 
-# FUNCTION 37
+# FUNCTION 39
 def reset_index():
     """
     Empties the index so the next ingest re-adds every PDF: deletes the Chroma
@@ -1379,7 +1428,7 @@ def reset_index():
     (CHROMA_PATH / CHUNKING_FILE).unlink(missing_ok=True)
 
 
-# FUNCTION 38
+# FUNCTION 40
 def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, history=None):
     """
     Answers from the model's own knowledge (Freeform mode): no search, no
@@ -1423,21 +1472,21 @@ class PasswordRequired(Exception):
     """A PDF that can't be opened without its password."""
 
 
-# FUNCTION 39
+# FUNCTION 41
 def _now_iso():
     """The current time in UTC, ISO 8601 to the second (stored, never shown unless asked)."""
 
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-# FUNCTION 40
+# FUNCTION 42
 def _ms_since(t0):
     """Milliseconds since a time.perf_counter() reading, rounded."""
 
     return round((time.perf_counter() - t0) * 1000)
 
 
-# FUNCTION 41
+# FUNCTION 43
 def document_files():
     """
     The documents in PDF_PATH: PDFs and supported images, sorted by name.
@@ -1453,14 +1502,14 @@ def document_files():
                   key=lambda p: p.name.lower())
 
 
-# FUNCTION 42
+# FUNCTION 44
 def is_image(path):
     """Whether a file is one of the supported image types (read with OCR)."""
 
     return Path(path).suffix.lower() in IMAGE_EXTENSIONS
 
 
-# FUNCTION 43
+# FUNCTION 45
 def ocr_available():
     """
     Whether OCR can run: OCR isn't turned off and the OCR packages are installed.
@@ -1480,7 +1529,7 @@ def ocr_available():
     return True
 
 
-# FUNCTION 44
+# FUNCTION 46
 def ocr_lines_in_order(boxes, texts, width):
     """
     Puts OCR'd lines in reading order. OCR reads straight across a page, which
@@ -1518,7 +1567,7 @@ def ocr_lines_in_order(boxes, texts, width):
     return ordered
 
 
-# FUNCTION 45
+# FUNCTION 47
 def ocr_image(image):
     """
     Reads the text in an image with the bundled offline OCR models.
@@ -1543,7 +1592,7 @@ def ocr_image(image):
     return "\n".join(ocr_lines_in_order(boxes, texts, image.width))
 
 
-# FUNCTION 46
+# FUNCTION 48
 def pdf_lock_state(path, password=""):
     """
     How a PDF is protected: "none", "open" (encrypted, but opens without a
@@ -1567,7 +1616,7 @@ def pdf_lock_state(path, password=""):
         return "locked"
 
 
-# FUNCTION 47
+# FUNCTION 49
 def load_document(path, password=None):
     """
     Loads one document as pages. PDFs use their text layer; pages with almost no
@@ -1615,7 +1664,7 @@ def load_document(path, password=None):
     return pages
 
 
-# FUNCTION 48
+# FUNCTION 50
 def index_locked_document(name, password):
     """
     Indexes a password-protected PDF with its password. The password is used
@@ -1656,7 +1705,7 @@ def index_locked_document(name, password):
 
 
 # ___ SECTION 5: CLI HELPERS & MAIN ___
-# FUNCTION 49
+# FUNCTION 51
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).
