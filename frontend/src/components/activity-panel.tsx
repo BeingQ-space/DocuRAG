@@ -5,6 +5,8 @@ import { scrollWithin } from "./scroll";
 import { SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
 import { PROVIDER_LABEL, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
+import { useTicker } from "./live-progress";
+import { stepLabel } from "./progress";
 
 // How the passages were found, for the Trace title: " by meaning and keywords, reranked".
 function searchHow(passages: Passage[]): string {
@@ -164,8 +166,8 @@ function Empty() {
 
 // ---------- Trace: how the answer was made, as a timeline ----------
 
-type StepKind = "route" | "memory" | "search" | "answer" | "check" | "freeform" | "limit";
-type Step = { kind: StepKind; title: string; detail?: ReactNode; ms?: number | null; more?: ReactNode; warn?: boolean };
+type StepKind = "route" | "memory" | "search" | "answer" | "check" | "freeform" | "limit" | "wake";
+type Step = { kind: StepKind; title: string; detail?: ReactNode; ms?: number | null; more?: ReactNode; warn?: boolean; live?: boolean /* happening now: the Trace builds while an answer is made */ };
 
 function formatMs(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
@@ -180,6 +182,7 @@ function StepIcon({ kind }: { kind: StepKind }) {
     check: <path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6l7-3zM9 12l2 2 4-4" />,
     freeform: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z" />,
     limit: <path d="M12 8v5M12 16.5v.5M10.3 3.9L2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />,
+    wake: <path d="M12 3v2M12 19v2M5 5l1.4 1.4M17.6 17.6L19 19M3 12h2M19 12h2M5 19l1.4-1.4M17.6 6.4L19 5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z" />,
   };
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -199,13 +202,13 @@ function Timeline({ steps }: { steps: Step[] }) {
           <span
             className={`relative flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full ${
               s.warn ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "bg-accent/15 text-accent"
-            }`}
+            } ${s.live ? "ring-2 ring-accent ring-offset-1 ring-offset-transparent animate-pulse motion-reduce:animate-none" : ""}`}
           >
             <StepIcon kind={s.kind} />
           </span>
           <div className="min-w-0 flex-1 pt-1">
             <div className="flex items-baseline justify-between gap-2">
-              <p className="text-sm font-semibold">{s.title}</p>
+              <p className={`text-sm font-semibold ${s.live ? "text-accent" : ""}`}>{s.title}</p>
               {s.ms != null && <span className="flex-shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatMs(s.ms)}</span>}
             </div>
             {s.detail && <div className="mt-1 text-xs text-muted-foreground">{s.detail}</div>}
@@ -320,7 +323,36 @@ function buildSteps(r: AskResult): Step[] {
   return steps;
 }
 
+const STAGE_KIND: Record<string, StepKind> = {
+  wake: "wake", route: "route", reply: "answer", rewrite: "memory", search: "search", rerank: "search", decide: "route", write: "answer",
+};
+
+// The Trace while an answer is being made: each stage as it happens, the current one pulsing.
+function LiveTrace() {
+  const { progress, selection } = useChat();
+  const now = useTicker(true);
+  const model = selection?.model ?? "the model";
+  const first = progress[0]?.startedAt;
+  const steps: Step[] = progress.map((p) => ({
+    kind: p.stage === "write" && p.detail.freeform ? "freeform" : (STAGE_KIND[p.stage] ?? "route"),
+    title: stepLabel(p, model),
+    ms: p.state === "done" ? p.ms : now !== null ? now - p.startedAt : undefined,
+    live: p.state === "running",
+  }));
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span className="rounded-full bg-accent/15 px-2 py-0.5 font-semibold text-accent">Answering now</span>
+        {first !== undefined && now !== null && <span className="tabular-nums">{formatMs(now - first)} so far</span>}
+      </div>
+      {steps.length ? <Timeline steps={steps} /> : <p className="text-sm text-muted-foreground">Sending your question...</p>}
+    </div>
+  );
+}
+
 function TraceTab({ result }: { result: AskResult | null }) {
+  const { loading } = useChat();
+  if (loading) return <LiveTrace />;
   if (!result) return <Empty />;
   const mode = result.mode === "freeform" ? "Freeform" : result.mode === "agentic" ? "Agentic" : "Single-pass";
   return (

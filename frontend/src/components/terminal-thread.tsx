@@ -11,6 +11,7 @@ import {
   useChat,
   type AnswerMeta,
 } from "./chat-context";
+import { TerminalProgress } from "./live-progress";
 
 // Accepts the bare question or the form: ask "question"
 function parseCommand(raw: string): string {
@@ -152,7 +153,7 @@ export function TerminalThread() {
           </Fragment>
         ))}
 
-        {loading && <div className="text-muted-foreground">searching documents ...</div>}
+        {loading && <TerminalProgress />}
 
         <div>
           <Prompt />

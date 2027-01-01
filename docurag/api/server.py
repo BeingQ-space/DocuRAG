@@ -19,16 +19,22 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 14 classes, and 28 functions.
+P.S. File contains 3 sections, 14 classes, and 32 functions.
 """
 
 
 import importlib.util
+import json
 import os
+import queue
+import threading
+import time
 from typing import Dict, List, Literal, Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile  # framework and helpers
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
 from fastapi.middleware.trustedhost import TrustedHostMiddleware  # refuse requests for other host names
 from pydantic import BaseModel, Field  # request/response validation
@@ -363,6 +369,15 @@ def ask(req: AskRequest):
         HTTPException: 409 if nothing is indexed (Sourced mode), 500 if answering fails.
     """
 
+    _check_can_answer(req)
+
+    return _answer(req)
+
+
+# FUNCTION 7
+def _check_can_answer(req: AskRequest):
+    """Refuses up front what can't be answered: a model that needs internet access when it's off, or an empty index."""
+
     kwargs = _llm_kwargs(req) or {}
     if rag.needs_internet(kwargs.get("provider"), kwargs.get("base_url")) and not network.internet_allowed():
         raise HTTPException(status_code=409, detail="Internet access is off, and this model needs it. "
@@ -372,7 +387,12 @@ def ask(req: AskRequest):
             status_code=409,
             detail="No documents are indexed. Add PDFs and ingest before asking.",
         )
-    
+
+
+# FUNCTION 8
+def _answer(req: AskRequest) -> "AskResponse":
+    """Answers a question that passed _check_can_answer (shared by /ask and /ask/stream)."""
+
     history = [(t.question, f"{rag.GENERAL_LABEL} {t.answer}" if t.freeform else t.answer) for t in req.history]
 
     try:
@@ -408,7 +428,7 @@ def ask(req: AskRequest):
     )
 
 
-# FUNCTION 7
+# FUNCTION 9
 @app.post("/ingest")
 def ingest():
     """
@@ -429,7 +449,7 @@ def ingest():
     }
 
 
-# FUNCTION 8
+# FUNCTION 10
 @app.get("/models")
 def list_models():
     """
@@ -490,7 +510,7 @@ def list_models():
     }
 
 
-# FUNCTION 9
+# FUNCTION 11
 @app.get("/stats")
 def get_stats():
     """
@@ -513,7 +533,7 @@ def get_stats():
     return out
 
 
-# FUNCTION 10
+# FUNCTION 12
 @app.post("/documents")
 def upload_documents(files: List[UploadFile] = File(...)):
     """
@@ -560,7 +580,7 @@ def upload_documents(files: List[UploadFile] = File(...)):
     return {"results": results, "chunks_added": added, "files": library.list_documents()}
 
 
-# FUNCTION 11
+# FUNCTION 13
 @app.delete("/documents/{name}")
 def delete_document(name: str):
     """
@@ -584,7 +604,7 @@ def delete_document(name: str):
     return {**library.delete_document(name), "files": library.list_documents()}
 
 
-# FUNCTION 12
+# FUNCTION 14
 @app.get("/database")
 def database_overview():
     """Collection summary for the Database page: chunks, sources, dimension, metric."""
@@ -592,7 +612,7 @@ def database_overview():
     return library.overview()
 
 
-# FUNCTION 13
+# FUNCTION 15
 @app.get("/chunks")
 def list_chunks(
     source: Optional[str] = None,
@@ -616,7 +636,7 @@ def list_chunks(
     return library.browse_chunks(source or None, q or None, offset, limit)
 
 
-# FUNCTION 14
+# FUNCTION 16
 @app.get("/search")
 def search(q: str = Query(..., min_length=1), k: int = Query(5, ge=1, le=20)):
     """
@@ -642,7 +662,7 @@ def search(q: str = Query(..., min_length=1), k: int = Query(5, ge=1, le=20)):
         raise HTTPException(status_code=500, detail=f"Search failed: {e}")
 
 
-# FUNCTION 15
+# FUNCTION 17
 @app.post("/documents/{name}/unlock")
 def unlock_document(name: str, req: UnlockRequest):
     """
@@ -673,7 +693,7 @@ def unlock_document(name: str, req: UnlockRequest):
     return {"chunks_added": added, "files": library.list_documents()}
 
 
-# FUNCTION 16
+# FUNCTION 18
 @app.post("/index/rebuild")
 def rebuild_index():
     """
@@ -693,7 +713,7 @@ def rebuild_index():
     return {"chunks_added": added, "files": library.list_documents()}
 
 
-# FUNCTION 17
+# FUNCTION 19
 @app.get("/cache")
 def list_cache():
     """What DocuRAG caches (model files, models in memory, old reports), with sizes."""
@@ -701,7 +721,7 @@ def list_cache():
     return {"items": cache.list_cache()}
 
 
-# FUNCTION 18
+# FUNCTION 20
 @app.post("/cache/clear")
 def clear_cache(req: CacheClearRequest):
     """
@@ -719,7 +739,7 @@ def clear_cache(req: CacheClearRequest):
     return {"freed": freed, "items": cache.list_cache()}
 
 
-# FUNCTION 19
+# FUNCTION 21
 @app.post("/documents/{name}/protected-copy")
 def protected_copy(name: str, req: ProtectRequest):
     """
@@ -741,7 +761,7 @@ def protected_copy(name: str, req: ProtectRequest):
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
 
 
-# FUNCTION 20
+# FUNCTION 22
 @app.post("/documents/{name}/protect")
 def protect_document(name: str, req: ProtectRequest):
     """
@@ -765,7 +785,7 @@ def protect_document(name: str, req: ProtectRequest):
     return {"name": new, "files": library.list_documents()}
 
 
-# FUNCTION 21
+# FUNCTION 23
 @app.post("/export/pdf")
 def export_pdf(req: ExportRequest):
     """
@@ -792,7 +812,7 @@ class NetworkSetting(BaseModel):
     internet: bool
 
 
-# FUNCTION 22
+# FUNCTION 24
 @app.get("/network")
 def get_network():
     """
@@ -804,7 +824,7 @@ def get_network():
     return {**network.summary(), "events": network.events(), "os": network.os_view()}
 
 
-# FUNCTION 23
+# FUNCTION 25
 @app.put("/network")
 def put_network(body: NetworkSetting):
     """Turns internet access on or off for DocuRAG (saved for next time), then returns the state."""
@@ -814,7 +834,7 @@ def put_network(body: NetworkSetting):
     return get_network()
 
 
-# FUNCTION 24
+# FUNCTION 26
 @app.delete("/network/log")
 def clear_network_log():
     """Empties the network log; the Internet access setting stays as it is."""
@@ -832,7 +852,7 @@ class OllamaModel(BaseModel):
     keep: Optional[Literal["default", "30m", "2h", "until-unloaded"]] = None
 
 
-# FUNCTION 25
+# FUNCTION 27
 @app.get("/models/status")
 def model_status(provider: str, model: str):
     """
@@ -846,7 +866,7 @@ def model_status(provider: str, model: str):
     return models.cloud_status(provider, model)
 
 
-# FUNCTION 26
+# FUNCTION 28
 @app.post("/models/ollama/load")
 def ollama_load(body: OllamaModel):
     """Loads an Ollama model into memory now, so the next answer starts faster."""
@@ -857,7 +877,7 @@ def ollama_load(body: OllamaModel):
         raise HTTPException(status_code=502, detail=f"Ollama couldn't load {body.model}: {e}")
 
 
-# FUNCTION 27
+# FUNCTION 29
 @app.post("/models/ollama/unload")
 def ollama_unload(body: OllamaModel):
     """Unloads an Ollama model now, freeing its memory; it loads again on the next question."""
@@ -868,7 +888,7 @@ def ollama_unload(body: OllamaModel):
         raise HTTPException(status_code=502, detail=f"Ollama couldn't unload {body.model}: {e}")
 
 
-# FUNCTION 28
+# FUNCTION 30
 @app.post("/models/ollama/keep")
 def ollama_keep(body: OllamaModel):
     """Chooses how long Ollama keeps a model loaded after use (applied now if it's loaded)."""
@@ -879,3 +899,62 @@ def ollama_keep(body: OllamaModel):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Ollama couldn't apply that: {e}")
+
+
+# FUNCTION 31
+@app.post("/ask/stream")
+def ask_stream(req: AskRequest):
+    """
+    Answers like /ask, reporting each stage as it happens, as server-sent events:
+    {"type": "stage", "stage": ..., "state": "start" | "done", ...details}, then
+    {"type": "result", "result": <the /ask response>} or {"type": "error", ...}.
+    A local model that's asleep is woken first, as its own stage.
+
+    Raises:
+        HTTPException: 409 before streaming, for the same reasons as /ask.
+    """
+
+    _check_can_answer(req)
+    events = queue.Queue()
+
+    def work():
+        try:
+            with rag.reporting(lambda e: events.put({"type": "stage", **e})):
+                _wake_if_asleep(req)
+                response = _answer(req)
+            events.put({"type": "result", "result": jsonable_encoder(response)})
+        except HTTPException as e:
+            events.put({"type": "error", "status": e.status_code, "detail": e.detail})
+        except Exception as e:
+            events.put({"type": "error", "status": 500, "detail": f"Answering failed: {e}"})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def stream():
+        while (event := events.get()) is not None:
+            yield f"data: {json.dumps(event)}\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# FUNCTION 32
+def _wake_if_asleep(req: AskRequest):
+    """Loads a local model that's asleep before answering, reported as the "wake" stage."""
+
+    kwargs = _llm_kwargs(req) or {}
+    provider = (kwargs.get("provider") or ("ollama" if rag.USE_OLLAMA else "anthropic")).lower()
+    if provider != "ollama":
+        return
+    model = kwargs.get("model") or rag.OLLAMA_MODEL
+    try:
+        status = models.ollama_status(model)
+        if status.get("installed") and not status.get("loaded"):
+            rag.report("wake", model=model)
+            t0 = time.perf_counter()
+            models.ollama_load(model)
+            rag.report("wake", "done", ms=round((time.perf_counter() - t0) * 1000), model=model)
+    except Exception:
+        pass                                                 # answering loads it anyway

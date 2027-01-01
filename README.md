@@ -51,7 +51,7 @@ Language models don't know what's in your private documents, and when they don't
 - **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. An Internet access switch turns off every outside connection, and a live Network view shows each one that happens, down to exactly what was sent. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md). The Online or Offline button in the header summarizes it at a glance.
 - **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse.
 - **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default, in your choice of time zone and format), an activity chart (off by default), system details, message times, and document names in charts. A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
-- **Extras.** Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
+- **Extras.** Live progress while answering (waking a sleeping model, searching, reranking, writing), built step by step in the Trace tab too. Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
 
 ## How it works
 
@@ -221,6 +221,7 @@ Interactive docs at **http://localhost:8000/docs** while the API runs.
 | `GET` | `/health` | Up, and whether anything is indexed |
 | `GET` | `/models` | Providers and models available right now |
 | `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge) |
+| `POST` | `/ask/stream` | The same answer, with each stage reported as it happens (server-sent events) |
 | `GET` | `/documents` | Every file with its index status (`?with_dates=true` adds added, indexed, and modified times) |
 | `POST` | `/documents` | Upload PDFs or images and index them |
 | `POST` | `/documents/{name}/unlock` | Index a password-protected PDF (the password isn't stored) |

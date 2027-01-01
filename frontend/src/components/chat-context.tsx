@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createMemoryStore, createPersistentStore, type SaveStatus } from "./chat-store";
 import { checkCitations, uncitedStatements, type CitationCheck } from "./citation-check";
+import { applyStage, readAnswerStream, StreamError, type ProgressStep } from "./progress";
 
 export type Citation = { index: number; label: string };
 export type Passage = {
@@ -160,6 +161,7 @@ type ChatState = {
   messages: Message[];
   lastResult: AskResult | null;
   loading: boolean; // the shown path is waiting for an answer
+  progress: ProgressStep[]; // the stages of that answer so far
   busy: boolean; // any chat is waiting (one request at a time)
   newChat: () => void;
   selectChat: (id: string) => void;
@@ -650,6 +652,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const { conversations, activeId } = saved;
   const { selection, agentic, topK, renderMarkdown, memory } = settings;
   const [pending, setPending] = useState<{ chatId: string; versionId: string } | null>(null);
+  const [progress, setProgress] = useState<ProgressStep[]>([]); // stages of the answer being made (not saved)
   const [railTab, setRailTab] = useState<RailTab>("Trace");
   const [inspected, setInspected] = useState<Inspected | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
@@ -742,6 +745,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // the user switches chats or versions while waiting.
   async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[], freeform: boolean) {
     setPending({ chatId, versionId });
+    setProgress([]);
     const controller = new AbortController();
     abort.current = controller;
     const started = performance.now();
@@ -749,7 +753,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       updateRoot(chatId, (r) => updateVersion(r, versionId, (v) => ({ ...v, reply, result, answeredAt: Date.now() })));
 
     try {
-      const res = await fetch(`${API_URL}/ask`, {
+      const res = await fetch(`${API_URL}/ask/stream`, {
         signal: controller.signal,
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -768,7 +772,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const data = await res.json();
+      // Each stage as it happens, then the answer (the same fields as /ask).
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data: any = await readAnswerStream(res, (e) => setProgress((steps) => applyStage(steps, e, performance.now())));
       const cited = citedIndices(data.answer);
       const citations: Citation[] = data.citations ?? [];
       const meta: AnswerMeta = {
@@ -809,11 +815,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           timings: data.timings ?? null,
         }
       );
-    } catch {
+    } catch (e) {
       setReply(
         controller.signal.aborted
           ? { role: "error", content: "You stopped this answer." }
-          : { role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` }
+          : e instanceof StreamError
+            ? { role: "error", content: e.message }
+            : { role: "error", content: `Couldn't reach the API at ${API_URL}. Is it running?` }
       );
     } finally {
       if (abort.current === controller) abort.current = null;
@@ -904,6 +912,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         lastResult: latestResult(active.root),
         loading:
           pending?.chatId === active.id && messages.some((m) => m.versionId === pending.versionId),
+        progress,
         busy: pending !== null,
         newChat,
         selectChat: setActiveId,
