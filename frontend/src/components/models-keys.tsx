@@ -6,14 +6,24 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { API_URL, PROVIDER_LABEL, useChat } from "./chat-context";
 import { Icon } from "./icons";
-import { SwitchRow } from "./ui-controls";
+import { useNetwork } from "./network";
+import { announceSection, Segmented, SwitchRow } from "./ui-controls";
+import Link from "next/link";
 
 type KeyRow = { provider: string; name: string; variable: string; source: "store" | "env" | "environment" | null; ends: string | null; overrides_env: boolean };
 type KeyStatus = { store: string | null; providers: KeyRow[] };
 type LocalModel = { model: string; disk: number; parameters: string | null; quantization: string | null; family: string | null; loaded: boolean; memory: number | null };
-type Job = { id: string; model: string; state: "running" | "done" | "error"; step: "copy" | "create" | "done"; size: number; message: string | null };
+type Job = { id: string; model: string; state: "running" | "done" | "error" | "cancelled"; step?: "upload" | "copy" | "create" | "done"; size?: number; message: string | null;
+  kind?: "pull"; status?: string; completed?: number; total?: number; source?: string };
+type Suggestion = { model: string; name: string; size: number; note: string; installed: boolean; fit: "comfortable" | "tight" | "too big" };
+const FIT: Record<Suggestion["fit"], [string, string, string]> = {
+  comfortable: ["Fits comfortably", "bg-accent/15 text-accent", "Uses at most half of this Mac's memory."],
+  tight: ["Tight fit", "bg-amber-500/15 text-amber-700 dark:text-amber-400", "It runs, best with other apps (like many browser tabs) closed."],
+  "too big": ["Too big", "bg-red-500/10 text-red-700 dark:text-red-400", "Needs more memory than this Mac has; it would be very slow."],
+};
 
-const gb = (n: number | null | undefined) => (n ? `${(n / 1e9).toFixed(1)} GB` : "");
+// Sizes: GB for models, MB below 1 GB (so a small file never reads "0.0 GB").
+const gb = (n: number | null | undefined) => (!n ? "" : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
 const REVEAL_SECONDS = 30;
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -77,10 +87,22 @@ function LocalModels() {
   const [nameTouched, setNameTouched] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"download" | "file">("download");
+  const [catalog, setCatalog] = useState<{ memory: number; suggestions: Suggestion[] } | null>(null);
+  const [anyModel, setAnyModel] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [room, setRoom] = useState<{ needs: number; free: number } | null>(null);
+  const [over, setOver] = useState(false);
+  const [sent, setSent] = useState<number | null>(null); // upload progress, 0 to 1
+  const picker = useRef<HTMLInputElement>(null);
+  const xhr = useRef<XMLHttpRequest | null>(null);
+  const { state: net } = useNetwork();
+  const online = net?.internet !== false;
 
   async function refresh() {
     try {
       setList(await api("/models/local"));
+      setCatalog(await api("/models/catalog"));
     } catch {
       setList({ reachable: false, models: [], reason: "The API isn't reachable." });
     }
@@ -90,6 +112,9 @@ function LocalModels() {
     api<{ reachable: boolean; models: LocalModel[] }>("/models/local")
       .then((d) => !cancelled && setList(d))
       .catch(() => !cancelled && setList({ reachable: false, models: [], reason: "The API isn't reachable." }));
+    api<{ memory: number; suggestions: Suggestion[] }>("/models/catalog")
+      .then((d) => !cancelled && setCatalog(d))
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -100,7 +125,7 @@ function LocalModels() {
     if (!job || job.state !== "running") return;
     const t = setInterval(async () => {
       try {
-        const next = await api<Job>(`/models/ollama/import/${job.id}`);
+        const next = await api<Job>(`/models/ollama/${job.kind === "pull" ? "pull" : "import"}/${job.id}`);
         setJob(next);
         if (next.state === "done") {
           void refresh();
@@ -108,6 +133,7 @@ function LocalModels() {
           setPath(""); // ready for another, with no accidental second import
           setName("");
           setNameTouched(false);
+          setAnyModel("");
         }
       } catch {
         /* try again on the next tick */
@@ -143,6 +169,90 @@ function LocalModels() {
       /* the user can type one */
     }
   }
+
+  async function startPull(model: string) {
+    setFormError(null);
+    try {
+      setJob(await api<Job>("/models/ollama/pull", post({ model })));
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "Couldn't start the download.");
+    }
+  }
+  async function cancelPull() {
+    if (job?.kind === "pull") await api(`/models/ollama/pull/${job.id}/cancel`, { method: "POST" }).catch(() => {});
+  }
+
+  // A file dropped or chosen: checked right away (type, name, space) so problems show before copying.
+  async function choose(f: File) {
+    setFormError(null);
+    setRoom(null);
+    setFile(f);
+    if (!f.name.toLowerCase().endsWith(".gguf")) {
+      setFormError("Ollama can add a model from a .gguf file; this isn't one.");
+      return;
+    }
+    try {
+      const q = new URLSearchParams({ filename: f.name, size: String(f.size), ...(nameTouched && name.trim() ? { name: name.trim() } : {}) });
+      const d = await api<{ name: string; needs: number; free: number }>(`/models/ollama/upload-check?${q}`);
+      if (!nameTouched) setName(d.name);
+      setRoom({ needs: d.needs, free: d.free });
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "That file can't be added.");
+    }
+  }
+
+  // The browser can't share a file's path, so the file itself goes to DocuRAG's server
+  // on this Mac (with progress; XMLHttpRequest reports upload progress, fetch doesn't).
+  function upload() {
+    if (!file) return;
+    setFormError(null);
+    setSent(0);
+    const req = new XMLHttpRequest();
+    xhr.current = req;
+    req.open("POST", `${API_URL}/models/ollama/upload?${new URLSearchParams({ filename: file.name, ...(name.trim() ? { name: name.trim() } : {}) })}`);
+    req.setRequestHeader("Content-Type", "application/octet-stream");
+    req.upload.onprogress = (e) => e.lengthComputable && setSent(e.loaded / e.total);
+    req.onload = () => {
+      xhr.current = null;
+      setSent(null);
+      let data: Job & { detail?: string } = {} as Job & { detail?: string };
+      try {
+        data = JSON.parse(req.responseText);
+      } catch {
+        /* not JSON */
+      }
+      if (req.status >= 200 && req.status < 300) {
+        setJob(data);
+        setFile(null);
+        setRoom(null);
+      } else setFormError(data.detail ?? `The upload failed (${req.status}).`);
+    };
+    req.onerror = () => {
+      xhr.current = null;
+      setSent(null);
+      setFormError("The upload stopped; is the API running?");
+    };
+    req.onabort = () => {
+      xhr.current = null;
+      setSent(null);
+      setFormError("Upload cancelled; nothing was added.");
+    };
+    req.send(file);
+  }
+
+  // While adding from a file: a file dropped outside the zone shouldn't open in the browser.
+  useEffect(() => {
+    if (tab !== "file") return;
+    const stop = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, [tab]);
 
   async function startImport() {
     setFormError(null);
@@ -195,54 +305,258 @@ function LocalModels() {
       {error && <p className="text-xs text-amber-700 dark:text-amber-400">{error}</p>}
 
       <div className="rounded-xl border border-dashed border-muted-foreground/25 p-3">
-        <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
-          <Icon name="plus" size={13} /> Add a model from a file
-        </p>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <div className="flex min-w-0 flex-[3] items-center gap-1 rounded-lg well pr-1">
-            <input
-              value={path}
-              onChange={(e) => {
-                setPath(e.target.value);
-                setFormError(null);
-              }}
-              onBlur={() => void suggest(path)}
-              aria-label="Path to a .gguf file"
-              placeholder="/Users/you/Downloads/model.gguf"
-              spellCheck={false}
-              className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs outline-none"
-            />
-            <IconButton icon="paste" label="Paste a path" onClick={() => void pasteInto((v) => { setPath(v); void suggest(v); }, setFormError)} />
-          </div>
-          <input
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-              setNameTouched(true);
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="flex items-center gap-1.5 text-xs font-semibold">
+            <Icon name="plus" size={13} /> Add a model
+          </p>
+          <Segmented
+            label="How to add a model"
+            value={tab}
+            onChange={(v) => {
+              setTab(v as "download" | "file");
               setFormError(null);
             }}
-            aria-label="Name in Ollama"
-            placeholder="name in Ollama"
-            spellCheck={false}
-            className="well min-w-0 flex-[2] rounded-lg px-3 py-2 font-mono text-xs"
+            options={[
+              { value: "download", label: "Download" },
+              { value: "file", label: "From a file" },
+            ]}
           />
-          <button type="button" onClick={() => void startImport()} disabled={!path.trim() || job?.state === "running"} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-            Add to Ollama
-          </button>
         </div>
-        <p className="mt-2 text-[11px] text-muted-foreground">
-          A GGUF file from Hugging Face or another app. To get its path: in Finder, hold Option and right-click the file, then choose Copy &ldquo;&hellip;&rdquo; as Pathname. Ollama keeps its own copy, so it needs that much free space; you can delete the original afterward.
-        </p>
+
+        {tab === "download" && (
+          <div className="flex flex-col gap-3">
+            {!online ? (
+              <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                Internet access is off, so nothing can be downloaded.{" "}
+                <Link href="/settings#section-privacy" onClick={() => announceSection("privacy")} className="font-semibold underline">
+                  Turn it on in Privacy
+                </Link>
+              </p>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">
+                {catalog ? `This Mac has ${Math.round(catalog.memory / 2 ** 30)} GB of memory. ` : ""}Ollama downloads the model itself; DocuRAG asks it to and shows the progress.
+              </p>
+            )}
+            {catalog && (
+              <ul className="grid gap-2 sm:grid-cols-2">
+                {catalog.suggestions.map((m) => (
+                  <li key={m.model} className="well flex flex-col gap-1.5 rounded-lg p-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold">{m.name}</p>
+                        <p className="truncate font-mono text-[11px] text-muted-foreground">{m.model}, {gb(m.size)}</p>
+                      </div>
+                      <span title={FIT[m.fit][2]} className={`flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${FIT[m.fit][1]}`}>{FIT[m.fit][0]}</span>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">{m.note}</p>
+                    {m.installed ? (
+                      <span className="self-start rounded-md bg-muted-foreground/10 px-2 py-1 text-[11px] font-semibold text-muted-foreground">Installed</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void startPull(m.model)}
+                        disabled={!online || job?.state === "running"}
+                        aria-label={`Download ${m.name} (${gb(m.size)})`}
+                        className="flex items-center gap-1.5 self-start rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-on-accent disabled:opacity-50"
+                      >
+                        <Icon name="download" size={12} /> Download
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (anyModel.trim()) void startPull(anyModel.trim());
+              }}
+              className="flex gap-2"
+            >
+              <div className="well flex min-w-0 flex-1 items-center gap-0.5 rounded-lg pr-1">
+                <input
+                  value={anyModel}
+                  onChange={(e) => {
+                    setAnyModel(e.target.value);
+                    setFormError(null);
+                  }}
+                  aria-label="Any Ollama or Hugging Face model"
+                  placeholder="Any model: qwen3.5:4b, or hf.co/user/repo:Q4_K_M"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs outline-none"
+                />
+                <IconButton icon="paste" label="Paste a model name" onClick={() => void pasteInto(setAnyModel, setFormError)} />
+              </div>
+              <button type="submit" disabled={!anyModel.trim() || !online || job?.state === "running"} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
+                Download
+              </button>
+            </form>
+          </div>
+        )}
+
+        {tab === "file" && (
+          <div className="flex flex-col gap-3">
+            {!file ? (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setOver(true);
+                }}
+                onDragLeave={() => setOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setOver(false);
+                  const f = e.dataTransfer.files[0];
+                  if (f) void choose(f);
+                }}
+                data-over={over}
+                className={`flex flex-col items-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 text-center transition-colors ${over ? "border-accent bg-accent/10" : "border-muted-foreground/25"}`}
+              >
+                <span className={over ? "text-accent" : "text-muted-foreground"}>
+                  <Icon name="upload" size={24} />
+                </span>
+                <p className="text-sm font-semibold">{over ? "Drop it to add it" : "Drop a .gguf model file here"}</p>
+                <button type="button" onClick={() => picker.current?.click()} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent">
+                  <Icon name="folder" size={13} /> Choose a file
+                </button>
+                <input
+                  ref={picker}
+                  type="file"
+                  accept=".gguf"
+                  aria-label="Choose a .gguf model file"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void choose(f);
+                    e.target.value = "";
+                  }}
+                />
+                <p className="max-w-md text-[11px] text-muted-foreground">A model file you already have, for example one from Hugging Face or LM Studio. It stays on this Mac.</p>
+              </div>
+            ) : (
+              <div className="well flex flex-col gap-2.5 rounded-xl p-3">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+                    <Icon name="file" size={16} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{file.name}</p>
+                    <p className="text-xs text-muted-foreground">{gb(file.size) || `${file.size.toLocaleString()} bytes`}</p>
+                  </div>
+                  {sent === null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFile(null);
+                        setRoom(null);
+                        setFormError(null);
+                      }}
+                      className="text-xs font-semibold text-muted-foreground hover:text-foreground"
+                    >
+                      Choose another
+                    </button>
+                  )}
+                </div>
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">Name in Ollama</span>
+                  <input
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      setNameTouched(true);
+                      setFormError(null);
+                    }}
+                    spellCheck={false}
+                    disabled={sent !== null}
+                    className="rounded-lg bg-background/60 px-3 py-2 font-mono text-xs"
+                  />
+                </label>
+                {room && <p className="text-[11px] text-muted-foreground">Needs about {gb(room.needs)} free while it&rsquo;s added ({gb(room.free)} is free); the temporary copy is deleted afterward.</p>}
+                {sent !== null ? (
+                  <div className="flex flex-col gap-1.5" role="status">
+                    <div className="flex items-center justify-between text-xs">
+                      <span>Uploading to DocuRAG on this Mac: {Math.floor(sent * 100)}%</span>
+                      <button type="button" onClick={() => xhr.current?.abort()} className="font-semibold text-muted-foreground hover:text-foreground">
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-muted-foreground/15" role="progressbar" aria-label="Uploading the model file" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(sent * 100)}>
+                      <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${Math.max(2, sent * 100)}%` }} />
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" onClick={upload} disabled={!room || !name.trim() || job?.state === "running"} className="self-start rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
+                    Add to Ollama
+                  </button>
+                )}
+              </div>
+            )}
+            <details className="text-xs">
+              <summary className="cursor-pointer font-semibold text-muted-foreground hover:text-foreground">Have the file&rsquo;s path? Add it without the temporary copy</summary>
+              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                <div className="flex min-w-0 flex-[3] items-center gap-1 rounded-lg well pr-1">
+                  <input
+                    value={path}
+                    onChange={(e) => {
+                      setPath(e.target.value);
+                      setFormError(null);
+                    }}
+                    onBlur={() => void suggest(path)}
+                    aria-label="Path to a .gguf file"
+                    placeholder="/Users/you/Downloads/model.gguf"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs outline-none"
+                  />
+                  <IconButton icon="paste" label="Paste a path" onClick={() => void pasteInto((v) => { setPath(v); void suggest(v); }, setFormError)} />
+                </div>
+                <input
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setNameTouched(true);
+                    setFormError(null);
+                  }}
+                  aria-label="Name in Ollama (for a path)"
+                  placeholder="name in Ollama"
+                  spellCheck={false}
+                  className="well min-w-0 flex-[2] rounded-lg px-3 py-2 font-mono text-xs"
+                />
+                <button type="button" onClick={() => void startImport()} disabled={!path.trim() || job?.state === "running"} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
+                  Add from path
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] text-muted-foreground">To copy a path: in Finder, hold Option and right-click the file, then choose Copy &ldquo;&hellip;&rdquo; as Pathname. A name is suggested from the file.</p>
+            </details>
+          </div>
+        )}
+
         {formError && <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{formError}</p>}
         {job && (
-          <div className={`mt-2 rounded-lg px-3 py-2 text-xs ${job.state === "error" ? "bg-amber-500/10 text-amber-800 dark:text-amber-300" : "bg-accent/10"}`} role="status">
-            {job.state === "running" && (
+          <div className={`mt-3 rounded-lg px-3 py-2 text-xs ${job.state === "error" || job.state === "cancelled" ? "bg-amber-500/10 text-amber-800 dark:text-amber-300" : "bg-accent/10"}`} role="status">
+            {job.state === "running" && job.kind === "pull" && (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    Downloading <span className="font-mono font-semibold">{job.model}</span>
+                    {job.total ? `: ${gb(job.completed)} of ${gb(job.total)}, ${Math.floor(((job.completed ?? 0) / job.total) * 100)}%` : `: ${job.status}`}
+                  </span>
+                  <button type="button" onClick={() => void cancelPull()} className="flex-shrink-0 font-semibold text-muted-foreground hover:text-foreground">
+                    Cancel
+                  </button>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted-foreground/15" role="progressbar" aria-label={`Downloading ${job.model}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.total ? Math.floor(((job.completed ?? 0) / job.total) * 100) : 0}>
+                  <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${job.total ? ((job.completed ?? 0) / job.total) * 100 : 2}%` }} />
+                </div>
+              </div>
+            )}
+            {job.state === "running" && job.kind !== "pull" && (
               <span className="flex items-center gap-2">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-accent motion-reduce:animate-none" aria-hidden="true" />
-                {job.step === "copy" ? `Copying the file into Ollama (${gb(job.size)})...` : `Creating ${job.model}...`}
+                {job.step === "upload" ? "Receiving the file..." : job.step === "copy" ? `Copying the file into Ollama (${gb(job.size)})...` : `Creating ${job.model}...`}
               </span>
             )}
-            {job.state === "done" && <span className="font-semibold text-accent">Added {job.model}. It&rsquo;s in the model menu now.</span>}
+            {job.state === "done" && <span className="font-semibold text-accent">{job.kind === "pull" ? "Downloaded" : "Added"} {job.model}. It&rsquo;s in the model menu now.</span>}
+            {job.state === "cancelled" && <span>Download of {job.model} cancelled.</span>}
             {job.state === "error" && job.message}
           </div>
         )}

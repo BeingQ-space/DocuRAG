@@ -22,7 +22,7 @@ DocuRAG answers questions from your own documents on your own machine. This page
 | Chats and settings (including your own instructions) | Your browser's storage, in this browser only | Never sent to the API except the conversation needed for the question you're asking; clearing the browser's site data removes them |
 | API keys | The macOS Keychain, if saved in Settings > Models & keys; otherwise `.env` in the project folder | Shown as the last four characters; the whole key only when you ask to see or copy it (it hides again after 30 seconds, and is never logged). Remove a key there, from the Keychain or from `.env` (its line is deleted, not commented out). `.env` is ignored by Git, so it's never committed |
 | Your Internet access choice | `.docurag/network.json` | Just the on or off setting; the connection log is kept in memory only |
-| Models you add from a file | Ollama's folder (`~/.ollama/models`) | Settings > Models & keys copies the GGUF file there; nothing is uploaded anywhere |
+| Models you add from a file | Ollama's folder (`~/.ollama/models`) | A file you drop or choose goes only to DocuRAG's own server on this Mac (browsers can't share a file's location), is written briefly next to Ollama's models, and is deleted once Ollama has its copy. Nothing leaves your Mac |
 | Downloaded models | fastembed's folder in your system's temporary folder; Ollama's in `~/.ollama` | Settings > Storage & cache shows and removes DocuRAG's |
 | Evaluation reports | `evals/results/` | Questions, scores, and the commit; no dates |
 | Exports you make | Where you save them | Chat transcripts and PDFs carry no dates, in their text or their file metadata |
@@ -43,7 +43,9 @@ Routing a message and rewriting a follow-up question into a search query are sep
 
 **2. Downloading a model, the first time it's needed.** The embedding model, and the reranker if you turn one on, come from Hugging Face. A download tells Hugging Face your IP address, which model you asked for, and your software versions. Once a model is on disk, DocuRAG loads it without going online (without this, the library it uses would contact Hugging Face on every start). The comparison tool downloads the models it compares, after checking there's room for them.
 
-**3. Installing and updating.** Setting up the project (`uv sync`, `npm ci`) downloads packages from PyPI and npm, as any software install does. This is outside the running app.
+**3. Downloading a model through Ollama, when you ask.** In Settings > Models & keys, choosing a model to download asks Ollama to fetch it from its own library or from Hugging Face. Ollama does the downloading itself, so those sites see your IP address and which model you chose. DocuRAG records the request in the Network view, and doesn't ask at all while internet access is off; Ollama, as a separate program, isn't covered by DocuRAG's switch otherwise.
+
+**4. Installing and updating.** Setting up the project (`uv sync`, `npm ci`) downloads packages from PyPI and npm, as any software install does. This is outside the running app.
 
 **Outside DocuRAG.** Ollama is a separate app with its own behavior; for example, it checks for its own updates. Your browser is separate too.
 

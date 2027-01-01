@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 18 classes, and 44 functions.
+P.S. File contains 3 sections, 18 classes, and 50 functions.
 """
 
 
@@ -32,7 +32,7 @@ import time
 from typing import Dict, List, Literal, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile  # framework and helpers
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile  # framework and helpers
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
@@ -1116,3 +1116,88 @@ def suggest_model_name(path: str):
     """A model name suggested from a file's name."""
 
     return {"name": models.suggest_name(path)}
+
+
+# FUNCTION 45
+@app.get("/models/catalog")
+def model_catalog():
+    """Suggested local models, with sizes, whether each is installed, and how it fits this machine's memory."""
+
+    return models.catalog()
+
+
+# FUNCTION 46
+@app.post("/models/ollama/pull")
+def pull_model(body: OllamaModel):
+    """Asks Ollama to download a model (its library or Hugging Face); poll /models/ollama/pull/{id}."""
+
+    try:
+        return models.start_pull(body.model)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# FUNCTION 47
+@app.get("/models/ollama/pull/{job_id}")
+def pull_progress(job_id: str):
+    """How a download is going: bytes so far, the total, and its state."""
+
+    job = models.import_status(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No such download.")
+
+    return job
+
+
+# FUNCTION 48
+@app.post("/models/ollama/pull/{job_id}/cancel")
+def cancel_pull(job_id: str):
+    """Stops a download."""
+
+    job = models.cancel_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No such download.")
+
+    return job
+
+
+# FUNCTION 49
+@app.get("/models/ollama/upload-check")
+def upload_check(filename: str, size: int, name: Optional[str] = None):
+    """Checks a model file before uploading it: the file type, the model name, and free space for both copies."""
+
+    try:
+        return models.check_upload(filename, size, name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# FUNCTION 50
+@app.post("/models/ollama/upload")
+async def upload_model(request: Request, filename: str, name: Optional[str] = None):
+    """
+    Receives a model file chosen or dropped in the browser (which can't share the
+    file's path), writes it next to Ollama's models, then adds it to Ollama in the
+    background. The body is the file itself; poll /models/ollama/import/{id}.
+    """
+
+    size = int(request.headers.get("content-length") or 0)
+    try:
+        job, target = models.start_upload_job(filename, size, name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    received = 0
+    try:
+        with open(target, "wb") as out:
+            async for chunk in request.stream():
+                out.write(chunk)
+                received += len(chunk)
+                job["uploaded"] = received
+        if received != size:
+            raise OSError("the upload stopped before the whole file arrived")
+    except Exception as e:                                   # cancelled in the browser, or cut off
+        models.fail_upload(job["id"], "Upload cancelled." if "disconnect" in type(e).__name__.lower() else f"The upload stopped: {e}")
+        raise HTTPException(status_code=400, detail="The upload didn't finish; nothing was added.")
+    models.finish_upload(job["id"], filename)
+
+    return {k: v for k, v in job.items() if k != "cancel"}
