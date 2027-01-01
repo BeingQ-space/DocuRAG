@@ -30,6 +30,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile  # framework and helpers
 from fastapi.middleware.cors import CORSMiddleware  # allow the frontend origin
+from fastapi.middleware.trustedhost import TrustedHostMiddleware  # refuse requests for other host names
 from pydantic import BaseModel, Field  # request/response validation
 
 from ..core import agent, cache, export, library, protect, stats
@@ -278,9 +279,15 @@ KEYED_PROVIDERS = [
     ("groq", "langchain_groq", "GROQ_API_KEY"),
 ]
 
+# Only requests addressed to this machine by name: a web page can't reach the API
+# through a look-alike host name (DNS rebinding). Add names in DOCURAG_ALLOWED_HOSTS.
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "::1", "[::1]"] + [
+    h.strip() for h in os.environ.get("DOCURAG_ALLOWED_HOSTS", "").split(",") if h.strip()]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],  # the Next.js dev server
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],  # the web app
     allow_methods=["*"],
     allow_headers=["*"],
 )
