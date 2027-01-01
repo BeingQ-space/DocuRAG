@@ -1,0 +1,466 @@
+"use client";
+
+// The network guard in the app: the Internet access switch (Settings > Privacy),
+// the header indicator, and the Network card (Insights), all from GET /network.
+import Link from "next/link";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { API_URL } from "./chat-context";
+import { Icon } from "./icons";
+import { announceSection, Panel, Popover, SwitchRow } from "./ui-controls";
+
+type Message = { role: string; text: string; cut: boolean };
+export type NetEvent = {
+  id: number;
+  at: number;
+  kind: "connection" | "lookup" | "request" | "incoming" | "setting";
+  status: "allowed" | "blocked" | "refused";
+  host: string | null;
+  address: string | null;
+  port: number | null;
+  purpose: string | null;
+  detail: { messages?: Message[]; from?: string; path?: string } | null;
+  size: number | null;
+};
+type OutsideNow = { address: string; host: string | null; what: string | null; state: string; logged: boolean };
+export type NetState = {
+  internet: boolean;
+  guard: boolean;
+  connections: number;
+  blocked: number;
+  requests: number;
+  refused_incoming: number;
+  events: NetEvent[];
+  os: { listening: string[]; outside: OutsideNow[]; error?: string };
+};
+
+// One shared network state for the whole app: a single poller (while anything
+// on screen uses it), and a change from the switch reaches every component at once.
+type Snapshot = { state: NetState | null; error: boolean };
+let shared: Snapshot = { state: null, error: false };
+const listeners = new Set<() => void>();
+let timer: ReturnType<typeof setInterval> | null = null;
+
+function publish(next: Snapshot) {
+  shared = next;
+  listeners.forEach((l) => l());
+}
+
+async function refresh() {
+  try {
+    const res = await fetch(`${API_URL}/network`);
+    if (!res.ok) throw new Error(String(res.status));
+    publish({ state: await res.json(), error: false });
+  } catch {
+    publish({ state: shared.state, error: true });
+  }
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (!timer) {
+    void refresh();
+    timer = setInterval(refresh, 5000);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+}
+
+const snapshot = () => shared;
+
+export async function setInternet(internet: boolean) {
+  try {
+    const res = await fetch(`${API_URL}/network`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ internet }),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    publish({ state: await res.json(), error: false });
+  } catch {
+    publish({ state: shared.state, error: true });
+  }
+}
+
+export function useNetwork() {
+  const { state, error } = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return { state, error, setInternet };
+}
+
+function ago(at: number, now: number): string {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 5) return "just now";
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return `${Math.round(s / 3600)} h ago`;
+}
+
+const isLocalAddress = (a: string) => a.startsWith("127.") || a.startsWith("::1") || a.startsWith("[::1]");
+
+// Header: "Offline" or "Online", with outside activity this session; opens the Network card.
+export function NetworkIndicator() {
+  const { state } = useNetwork();
+  if (!state) return null;
+  const activity = state.connections + state.requests;
+  const title = state.internet
+    ? `Internet access on: ${state.connections} outside connection${state.connections === 1 ? "" : "s"} and ${state.requests} cloud request${state.requests === 1 ? "" : "s"} this session${state.blocked ? `, ${state.blocked} blocked` : ""}. Open the Network view.`
+    : `Internet access off: DocuRAG refuses every connection outside this machine${state.blocked ? ` (${state.blocked} refused so far)` : ""}. Open the Network view.`;
+  return (
+    <Link
+      href="/insights#section-ins-network"
+      onClick={() => announceSection("ins-network")}
+      title={title}
+      aria-label={title}
+      className="glass flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition-colors duration-200"
+    >
+      <span className={state.internet ? "text-accent" : "text-muted-foreground"}>
+        <Icon name={state.internet ? "globe" : "globe-off"} size={15} />
+      </span>
+      <span>{state.internet ? "Online" : "Offline"}</span>
+      {state.internet && activity > 0 && (
+        <span className="rounded-full bg-accent/15 px-1.5 text-[11px] tabular-nums text-accent">{activity}</span>
+      )}
+      {state.blocked > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />}
+    </Link>
+  );
+}
+
+// Settings > Privacy: the switch, with a live summary.
+export function InternetSwitch() {
+  const { state, error, setInternet } = useNetwork();
+  return (
+    <div className="flex flex-col gap-2">
+      <SwitchRow
+        label="Internet access"
+        checked={state?.internet ?? true}
+        onChange={(v) => void setInternet(v)}
+        hint="Off: DocuRAG's server refuses every connection outside this machine, at the network level. Cloud models and model downloads stop working; local models and everything else keep working."
+      />
+      <p className="text-xs text-muted-foreground">
+        {error || !state ? (
+          "Start the API to change this."
+        ) : (
+          <>
+            {state.internet
+              ? `This session: ${state.connections} outside connection${state.connections === 1 ? "" : "s"}, ${state.requests} cloud request${state.requests === 1 ? "" : "s"}, ${state.blocked} blocked. `
+              : `Nothing leaves this machine${state.blocked ? `; ${state.blocked} attempt${state.blocked === 1 ? "" : "s"} refused so far` : ""}. `}
+            <Link href="/insights#section-ins-network" onClick={() => announceSection("ins-network")} className="font-semibold text-accent">
+              See every connection in Insights
+            </Link>
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
+
+function eventLook(e: NetEvent): { icon: string; tone: string; title: string } {
+  if (e.kind === "request") return { icon: "arrow-out", tone: "text-accent", title: e.purpose ?? "Sent to a cloud model" };
+  if (e.kind === "setting") return { icon: "switch", tone: "text-muted-foreground", title: e.purpose ?? "Setting changed" };
+  if (e.kind === "incoming")
+    return e.status === "refused"
+      ? { icon: "arrow-in", tone: "text-amber-600 dark:text-amber-400", title: e.purpose ?? "Incoming request refused" }
+      : { icon: "arrow-in", tone: "text-muted-foreground", title: e.purpose ?? "Incoming request" };
+  if (e.status === "blocked")
+    return { icon: "blocked", tone: "text-amber-600 dark:text-amber-400", title: `Blocked: ${e.purpose ?? (e.kind === "lookup" ? `looking up ${e.host}` : `connecting to ${e.host}`)}` };
+  return { icon: "arrow-out", tone: "text-accent", title: e.purpose ?? `Connected to ${e.host}` };
+}
+
+// DocuRAG's own instructions to the model: closed by default (the same for every
+// request, and not about your data), opened on demand.
+function Instructions({ m }: { m: Message }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-lg border border-dashed border-muted-foreground/25 bg-muted-foreground/5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 px-2.5 py-2 text-left text-[11px] font-semibold text-muted-foreground hover:text-foreground"
+      >
+        <Icon name="lock" size={12} />
+        <span className="flex-1">DocuRAG&rsquo;s instructions to the model, {m.text.length.toLocaleString()} characters</span>
+        <span className={`transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}>
+          <Icon name="chevron" size={12} />
+        </span>
+      </button>
+      {open && <p className="max-h-56 overflow-auto whitespace-pre-wrap px-2.5 pb-2.5 text-xs leading-relaxed">{m.text}</p>}
+    </div>
+  );
+}
+
+// A download of the log, without times (DocuRAG's exports carry no dates).
+function download(name: string, text: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function exportable(state: NetState) {
+  const events = [...state.events].reverse().map((e, i) => ({
+    order: i + 1,
+    kind: e.kind,
+    status: e.status,
+    purpose: e.purpose,
+    destination: e.host ? `${e.host}${e.port ? `:${e.port}` : ""}` : null,
+    address: e.address,
+    characters_sent: e.size,
+    detail: e.detail,
+  }));
+  return { internet_access: state.internet ? "on" : "off", connections: state.connections, cloud_requests: state.requests,
+    blocked: state.blocked, incoming_refused: state.refused_incoming, listening: state.os.listening, events };
+}
+
+function asMarkdown(state: NetState): string {
+  const x = exportable(state);
+  const lines = ["# DocuRAG network activity", "", `Internet access: ${x.internet_access}. Connections: ${x.connections}. Cloud requests: ${x.cloud_requests}. Blocked: ${x.blocked}. Incoming refused: ${x.incoming_refused}.`, "",
+    `Listening on: ${x.listening.join(", ") || "nothing in this process"}.`, "", "Oldest first; times are left out on purpose.", ""];
+  for (const e of x.events) {
+    lines.push(`## ${e.order}. ${e.purpose ?? e.kind} (${e.status})`, "");
+    if (e.destination) lines.push(`Destination: ${e.destination}${e.address ? ` (${e.address})` : ""}`, "");
+    if (e.characters_sent != null) lines.push(`Characters sent: ${e.characters_sent.toLocaleString()}`, "");
+    for (const m of e.detail?.messages ?? []) lines.push(`${m.role === "system" ? "Instructions" : m.role === "human" ? "Question and passages" : m.role === "ai" ? "Earlier answer" : m.role}:`, "", "```", m.text, "```", "");
+    if (e.detail?.path) lines.push(`Request: ${e.detail.path} from ${e.detail.from || "an unknown address"}`, "");
+  }
+  return lines.join("\n");
+}
+
+async function clearLog() {
+  try {
+    const res = await fetch(`${API_URL}/network/log`, { method: "DELETE" });
+    if (!res.ok) throw new Error(String(res.status));
+    publish({ state: await res.json(), error: false });
+  } catch {
+    publish({ state: shared.state, error: true });
+  }
+}
+
+// Card header: download the log (text or data), and clear it (asks once more first).
+function LogActions({ state }: { state: NetState }) {
+  const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    if (!confirm) return;
+    const t = setTimeout(() => setConfirm(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirm]);
+  const empty = state.events.length === 0;
+  return (
+    <>
+      <Popover icon="download" label="Download the network log">
+        {(close) => (
+          <div className="flex flex-col gap-0.5">
+            {[
+              ["As text (.md)", () => download("docurag-network-activity.md", asMarkdown(state), "text/markdown")],
+              ["As data (.json)", () => download("docurag-network-activity.json", JSON.stringify(exportable(state), null, 2), "application/json")],
+            ].map(([label, run]) => (
+              <button
+                key={label as string}
+                type="button"
+                disabled={empty}
+                onClick={() => {
+                  (run as () => void)();
+                  close();
+                }}
+                className="rounded-lg px-3 py-2 text-left text-sm enabled:hover:bg-accent/15 enabled:hover:text-accent disabled:opacity-40"
+              >
+                {label as string}
+              </button>
+            ))}
+            <p className="px-3 pt-1 text-[11px] text-muted-foreground">{empty ? "Nothing to download yet." : "Without times, like DocuRAG's other exports."}</p>
+          </div>
+        )}
+      </Popover>
+      {confirm ? (
+        <button
+          type="button"
+          onClick={() => {
+            setConfirm(false);
+            void clearLog();
+          }}
+          className="rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400"
+        >
+          Clear the log?
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={empty}
+          onClick={() => setConfirm(true)}
+          aria-label="Clear the network log"
+          title="Clear the network log"
+          className="rounded-lg p-1.5 text-muted-foreground transition-colors enabled:hover:bg-muted-foreground/10 enabled:hover:text-foreground disabled:opacity-40"
+        >
+          <Icon name="trash" />
+        </button>
+      )}
+    </>
+  );
+}
+
+function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
+  const [open, setOpen] = useState(false);
+  const look = eventLook(e);
+  const where = e.kind === "request" ? null : e.host ? `${e.host}${e.port ? `:${e.port}` : ""}${e.kind === "lookup" ? ", name lookup" : ""}` : null;
+  const expandable = (e.kind === "request" && !!e.detail?.messages?.length) || (e.kind === "incoming" && !!e.detail);
+  return (
+    <li className={`rounded-xl ${e.status === "blocked" || e.status === "refused" ? "bg-amber-500/5" : ""}`}>
+      <button
+        type="button"
+        disabled={!expandable}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={expandable ? open : undefined}
+        className="flex w-full items-start gap-3 rounded-xl px-2.5 py-2 text-left enabled:hover:bg-muted-foreground/5"
+      >
+        <span className={`mt-0.5 flex-shrink-0 ${look.tone}`}>
+          <Icon name={look.icon} size={15} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold">{look.title}</span>
+          <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+            <span className="truncate">
+              {[where, e.size != null ? `${e.size.toLocaleString()} characters sent` : null, expandable ? (open ? "Hide details" : e.kind === "request" ? "Show what was sent" : "Show details") : null]
+                .filter(Boolean)
+                .join(", ")}
+            </span>
+            {expandable && (
+              <span aria-hidden="true" className={`flex-shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}>
+                <Icon name="chevron" size={12} />
+              </span>
+            )}
+          </span>
+        </span>
+        <span className="flex-shrink-0 text-xs tabular-nums text-muted-foreground">{now === null ? "" : ago(e.at, now)}</span>
+      </button>
+      {open && e.kind === "request" && (
+        <div className="flex flex-col gap-2 px-2.5 pb-3">
+          {e.detail?.messages?.map((m, i) =>
+            m.role === "system" ? (
+              <Instructions key={i} m={m} />
+            ) : (
+              <div key={i} className="well rounded-lg p-2.5">
+                <p className="mb-1 text-[11px] font-semibold text-muted-foreground">{m.role === "human" ? "You (and the passages)" : m.role === "ai" ? "Earlier answer" : m.role}</p>
+                <p className="max-h-56 overflow-auto whitespace-pre-wrap text-xs leading-relaxed">{m.text}{m.cut ? " [shortened in this view]" : ""}</p>
+              </div>
+            )
+          )}
+        </div>
+      )}
+      {open && e.kind === "incoming" && (
+        <p className="px-2.5 pb-3 text-xs text-muted-foreground">From {e.detail?.from || "an unknown address"}, for {e.detail?.path}</p>
+      )}
+    </li>
+  );
+}
+
+// Insights: everything the guard saw, plus what the operating system reports right now.
+export function NetworkCard() {
+  const { state, error } = useNetwork();
+  const [now, setNow] = useState<number | null>(null);          // set after mounting: the build pre-renders this page
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => {
+    const first = setTimeout(() => setNow(Date.now()), 0);
+    const t = setInterval(() => setNow(Date.now()), 5000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, []);
+
+  const subtitle = "Every connection DocuRAG's server makes outside this machine";
+  if (error || !state)
+    return (
+      <Panel id="ins-network" title="Network" icon="globe" subtitle={subtitle}>
+        <p className="text-sm text-muted-foreground">{error ? "The API isn't reachable." : "Loading..."}</p>
+      </Panel>
+    );
+
+  const events = showAll ? state.events : state.events.slice(0, 12);
+  const listeningLocal = state.os.listening.length > 0 && state.os.listening.every(isLocalAddress);
+  const unlogged = state.os.outside.filter((o) => !o.logged);
+  return (
+    <Panel id="ins-network" title="Network" icon={state.internet ? "globe" : "globe-off"} subtitle={subtitle} actions={<LogActions state={state} />}>
+      <div className={`flex items-center justify-between gap-3 rounded-xl px-4 py-3 ${state.internet ? "bg-accent/10" : "well"}`}>
+        <div>
+          <p className="text-sm font-semibold">Internet access {state.internet ? "on" : "off"}</p>
+          <p className="text-xs text-muted-foreground">
+            {state.internet
+              ? "Outside connections are allowed and listed below."
+              : "Every connection outside this machine is refused."}{" "}
+            {state.guard ? "The guard is active." : "The guard isn't active in this process."}
+          </p>
+        </div>
+        <Link href="/settings#section-privacy" onClick={() => announceSection("privacy")} className="flex-shrink-0 text-xs font-semibold text-accent">
+          Change in Settings
+        </Link>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[
+          ["Connections", state.connections],
+          ["Cloud requests", state.requests],
+          ["Blocked", state.blocked],
+          ["Incoming refused", state.refused_incoming],
+        ].map(([label, value]) => (
+          <div key={label as string} className="well rounded-xl px-3 py-2.5">
+            <p className="text-xs text-muted-foreground">{label}</p>
+            <p className="text-lg font-semibold tabular-nums">{value}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <p className="text-sm font-semibold">Right now, as the operating system reports it</p>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-muted-foreground">Listening on</span>
+          {state.os.listening.length ? (
+            state.os.listening.map((a) => (
+              <span key={a} className="well rounded-md px-1.5 py-0.5 font-mono tabular-nums">{a}</span>
+            ))
+          ) : (
+            <span className="text-muted-foreground">{state.os.error ? "unavailable" : "nothing in this process"}</span>
+          )}
+          {state.os.listening.length > 0 && (
+            <span className={`rounded-full px-2 py-0.5 font-semibold ${listeningLocal ? "bg-accent/15 text-accent" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"}`}>
+              {listeningLocal ? "this machine only" : "reachable from your network"}
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {state.os.outside.length === 0
+            ? "No open connections outside this machine."
+            : `${state.os.outside.length} open connection${state.os.outside.length === 1 ? "" : "s"} outside: ${state.os.outside.map((o) => o.what ?? o.host ?? o.address).join(", ")}.`}
+          {unlogged.length > 0 && (
+            <span className="font-semibold text-amber-600 dark:text-amber-400"> {unlogged.length} not in the guard&rsquo;s log.</span>
+          )}
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <p className="text-sm font-semibold">Activity this session</p>
+        {state.events.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            Nothing has left this machine. With a local model and your models downloaded, this list stays empty.
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-0.5">
+            {events.map((e) => (
+              <EventRow key={e.id} e={e} now={now} />
+            ))}
+          </ul>
+        )}
+        {state.events.length > 12 && (
+          <button type="button" onClick={() => setShowAll((v) => !v)} className="self-start text-xs font-semibold text-accent">
+            {showAll ? "Show less" : `Show all ${state.events.length}`}
+          </button>
+        )}
+      </div>
+    </Panel>
+  );
+}

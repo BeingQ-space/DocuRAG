@@ -156,7 +156,7 @@ select:not(:disabled):hover {
 [role="switch"]:not(:disabled):hover {
   filter: brightness(1.1);
 }
-button.text-accent:not([class*="bg-"]):not(:disabled):hover {
+:is(button, a).text-accent:not([class*="bg-"]):not(:disabled):hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }

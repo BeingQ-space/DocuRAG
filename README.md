@@ -48,7 +48,7 @@ Language models don't know what's in your private documents, and when they don't
 - **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
 - **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer.
-- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md).
+- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. An Internet access switch turns off every outside connection, and a live Network view shows each one that happens, down to exactly what was sent. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md).
 - **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse.
 - **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default, in your choice of time zone and format), an activity chart (off by default), system details, message times, and document names in charts. A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
 - **Extras.** Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
@@ -144,30 +144,40 @@ Questions whose documents aren't indexed are skipped and reported. See [evals/RE
 
 Tested on macOS with VSCodium.
 
-### Run it
+### Set it up once
 ```zsh
 git clone https://github.com/BeingQ-space/DocuRAG.git
 cd DocuRAG
 cp .env.example .env        # add ANTHROPIC_API_KEY, or set USE_OLLAMA=1 for local only
 uv sync
-
-# terminal 1: the API
-uv run uvicorn docurag.api:app --reload --host 127.0.0.1 --port 8000
-
-# terminal 2: the web app
-cd frontend && npm ci && npm run dev
+(cd frontend && npm ci)
 ```
-Open **http://localhost:3000** (use `localhost`, not `127.0.0.1`: the API only accepts requests from that origin). Add PDFs or images on the Documents page, or put them in `pdf_db/` and click **Index now**.
 
-### Run without developer tools
+### Run it
 
-For everyday use or clean screenshots, with no Next.js development badge or error overlay:
+Pick **one** of these two ways. Each starts everything DocuRAG needs (the API on port 8000 and the web app on port 3000), so don't combine them or start anything else yourself.
+
+**Everyday use: one command.**
 
 ```zsh
 ./scripts/serve.sh
 ```
 
-It builds the web app for production, starts the API without auto-reload, and serves both at **http://localhost:3000**. Ctrl+C stops everything. Run it again after changing frontend code, since the build doesn't update itself.
+This builds the web app (about a minute), then starts the API and the web app together. Open **http://localhost:3000** when it says so; Ctrl+C stops both. You don't need to start `uvicorn` yourself. If port 8000 or 3000 is already taken (for example by a DocuRAG started in another terminal), the script says which program holds it and stops, so stop that one first.
+
+**Working on DocuRAG's code: two terminals**, with changes reloading as you save.
+
+```zsh
+# terminal 1: the API
+uv run uvicorn docurag.api:app --reload --host 127.0.0.1 --port 8000
+
+# terminal 2: the web app
+cd frontend && npm run dev
+```
+
+Open **http://localhost:3000**. Both ways listen on this machine only (`127.0.0.1`), so other devices on your network can't reach DocuRAG.
+
+Then add PDFs or images on the Documents page, or put them in `pdf_db/` and click **Index new files** in Settings.
 
 ### Other ways to run it
 | | Command | Opens |
@@ -190,6 +200,7 @@ Everything is optional except a model: either an API key or Ollama.
 | `USE_OLLAMA=1` | Makes the local Ollama model the default |
 | `OLLAMA_MODEL` | Default local model: `qwen3.5:9b`; `llama3.2` for machines with 8 GB of memory |
 | `OLLAMA_THINK` | `off` (default) or `on`: whether Ollama models that can think (such as Qwen3.5) reason before answering. Off answers directly, about 24 times faster in a test; on keeps the reasoning out of the answer. Other models are unaffected. |
+| `INTERNET` | `on` (default) or `off`: whether DocuRAG may connect outside this machine, until you choose in Settings > Privacy (your choice is saved and takes precedence) |
 | `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY` | Other providers (supported, not personally tested; need their `langchain-*` package) |
 | `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
 | `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2`; larger options include `google/embeddinggemma-300m` and `Qwen/Qwen3-Embedding-0.6B-Q`. Changing it rebuilds the index automatically. |
@@ -234,6 +245,7 @@ DocuRAG/
 │   │   ├── pipeline.py         ingest, retrieve, route, answer, clean up
 │   │   ├── agent.py            tool-calling agent for agentic mode
 │   │   ├── library.py          documents (list, upload, delete) and index explorer
+│   │   ├── network.py          Internet access switch, connection guard and log
 │   │   ├── cache.py, export.py, protect.py   caches, chat PDF export, password protection
 │   │   └── stats.py            system, model, and index statistics
 │   ├── api/
@@ -245,7 +257,7 @@ DocuRAG/
 │   └── src/
 │       ├── app/                pages: chat, documents, database, insights, settings
 │       └── components/         UI, chat state, citation check, API helpers
-├── scripts/serve.sh            runs everything without developer tools
+├── scripts/serve.sh            starts the API and the web app with one command
 ├── evals/                      question set with answer keys, and the latest report
 ├── docs/
 │   ├── media/                  diagrams, screenshots, demo GIFs

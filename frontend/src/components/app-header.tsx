@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { useChat } from "./chat-context";
 import { Icon } from "./icons";
+import { NetworkIndicator } from "./network";
 import { StatusBadge } from "./status-badge";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -122,6 +123,7 @@ export function AppHeader() {
 
       <div className="flex items-center gap-3">
         <ThemeToggle />
+        <NetworkIndicator />
         <StatusBadge />
       </div>
     </header>

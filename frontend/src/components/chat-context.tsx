@@ -166,6 +166,8 @@ type ChatState = {
   deleteChat: (id: string) => void;
   prefs: Settings; // every saved preference, for Settings and the views
   setPref: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+  openSection: (id: string) => void; // expand a card (from a link), whatever its saved state
+  touchSection: (id: string) => void; // note that something in a Settings section was changed
   freeform: boolean; // the open chat is in Freeform mode
   setFreeform: (value: boolean) => void;
   importChats: (raw: unknown) => number; // merges a backup; returns chats added, throws if it isn't one
@@ -468,6 +470,10 @@ export type Settings = {
   showMessageTimes: boolean; // "5 minutes ago" on hover under messages
   showDocNames: boolean; // document names in Insights charts (off: "Document 1, 2...")
   collapsedSections: string[]; // ids of collapsed cards, remembered across visits
+  settingsOrder: "suggested" | "az" | "za" | "recent"; // how Settings orders its sections
+  recentSections: string[]; // Settings sections, most recently changed first (names only, no times)
+  railSplit: boolean; // Activity panel split into two halves
+  railLowerTab: RailTab; // the lower half's tab when split
 };
 
 const DEFAULT_CHATS: SavedChats = {
@@ -501,6 +507,10 @@ const DEFAULT_SETTINGS: Settings = {
   showMessageTimes: true,
   showDocNames: true,
   collapsedSections: [],
+  settingsOrder: "suggested",
+  recentSections: [],
+  railSplit: false,
+  railLowerTab: "Citations",
 };
 
 // Answers still pending when the page closed can never arrive; say so.
@@ -595,6 +605,12 @@ export function reviveSettings(raw: unknown): Settings | null {
     collapsedSections: Array.isArray(r.collapsedSections)
       ? r.collapsedSections.filter((x): x is string => typeof x === "string").slice(0, 50)
       : [],
+    settingsOrder: r.settingsOrder === "az" || r.settingsOrder === "za" || r.settingsOrder === "recent" ? r.settingsOrder : "suggested",
+    recentSections: Array.isArray(r.recentSections)
+      ? r.recentSections.filter((x): x is string => typeof x === "string").slice(0, 20)
+      : [],
+    railSplit: bool(r.railSplit, DEFAULT_SETTINGS.railSplit),
+    railLowerTab: r.railLowerTab === "Trace" || r.railLowerTab === "Backend" || r.railLowerTab === "Controls" ? r.railLowerTab : "Citations",
   };
 }
 
@@ -894,6 +910,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         deleteChat,
         prefs: settings,
         setPref: setSetting,
+        openSection: (id) =>
+          settingsStore.set((s) => (s.collapsedSections.includes(id) ? { ...s, collapsedSections: s.collapsedSections.filter((x) => x !== id) } : s)),
+        touchSection: (id) =>
+          settingsStore.set((s) => (s.recentSections[0] === id ? s : { ...s, recentSections: [id, ...s.recentSections.filter((x) => x !== id)].slice(0, 20) })),
         freeform: !!active.freeform,
         setFreeform: (v) => setConversations((cs) => cs.map((c) => (c.id === active.id ? { ...c, freeform: v } : c))),
         importChats,
@@ -911,7 +931,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         inspectedResult: inspected ? (findVersion(active.root, inspected.versionId)?.result ?? null) : null,
         inspectCitation: (versionId, index) => {
           setInspected((p) => ({ versionId, index, nonce: (p?.nonce ?? 0) + 1 }));
-          setRailTab("Citations");
+          // If Citations is already showing in the lower half of a split panel, it stays there.
+          if (!(settings.railSplit && settings.railLowerTab === "Citations")) setRailTab("Citations");
           setSetting("railCollapsed", false);
         },
         clearInspect: () => setInspected(null),

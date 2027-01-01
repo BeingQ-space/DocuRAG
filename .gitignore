@@ -34,3 +34,6 @@ evals/results/*
 !evals/results/sweep-latest.md
 !evals/results/compare-latest.md
 !evals/results/local-*.md
+
+# DocuRAG settings saved by the app (e.g. internet access)
+.docurag/

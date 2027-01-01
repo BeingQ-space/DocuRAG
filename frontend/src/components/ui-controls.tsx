@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useChat } from "./chat-context";
 import { Icon } from "./icons";
+import { scrollWithin } from "./scroll";
 
 // A sliding on/off switch with its label and a short explanation.
 export function SwitchRow({
@@ -80,6 +81,13 @@ export function Segmented<T extends string>({
 // A card with a distinctive header (icon, title, optional count and actions) that
 // collapses and expands; collapsed cards are remembered across visits. Hidden
 // content is inert, so keyboard focus can't land in a collapsed card.
+// Links to a card on the same page change the URL without a hashchange event
+// (Next.js uses pushState), so they also announce the card they point to.
+const SECTION_EVENT = "docurag:open-section";
+export function announceSection(id: string) {
+  window.dispatchEvent(new CustomEvent(SECTION_EVENT, { detail: id }));
+}
+
 export function Panel({
   id,
   title,
@@ -97,14 +105,48 @@ export function Panel({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  const { prefs, setPref } = useChat();
+  const { prefs, setPref, openSection } = useChat();
   const collapsed = prefs.collapsedSections.includes(id);
+  const sectionRef = useRef<HTMLElement>(null);
+  const openRef = useRef(openSection);
+  useEffect(() => {
+    openRef.current = openSection;
+  });
+
+  // A link to this card (…#section-<id>) opens it if it's collapsed, then scrolls to it.
+  useEffect(() => {
+    let later: ReturnType<typeof setTimeout> | undefined;
+    const arrive = () => {
+      if (window.location.hash !== `#section-${id}`) return;
+      later = setTimeout(() => {
+        openRef.current(id);
+        later = setTimeout(() => scrollWithin(sectionRef.current, "start", true), 320); // after the open animation
+      }, 60);
+    };
+    const announced = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === id) {
+        clearTimeout(later);
+        later = setTimeout(() => {
+          openRef.current(id);
+          later = setTimeout(() => scrollWithin(sectionRef.current, "start", true), 320);
+        }, 60);
+      }
+    };
+    arrive();
+    window.addEventListener("hashchange", arrive);
+    window.addEventListener(SECTION_EVENT, announced);
+    return () => {
+      window.removeEventListener("hashchange", arrive);
+      window.removeEventListener(SECTION_EVENT, announced);
+      clearTimeout(later);
+    };
+  }, [id]); // only on arrival and hash changes, so collapsing it afterwards sticks
   const bodyId = `panel-body-${id}`;
   const toggle = () =>
     setPref("collapsedSections", collapsed ? prefs.collapsedSections.filter((x) => x !== id) : [...prefs.collapsedSections, id]);
 
   return (
-    <section id={`section-${id}`} className="glass scroll-mt-6 rounded-2xl">
+    <section ref={sectionRef} id={`section-${id}`} className="glass scroll-mt-6 rounded-2xl">
       <header className="flex items-center gap-3 px-5 py-4">
         <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent">
           <Icon name={icon} />
