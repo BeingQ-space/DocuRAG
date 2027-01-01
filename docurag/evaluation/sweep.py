@@ -147,7 +147,8 @@ def render_markdown(runs, current):
            "|---|---|---|---|---|---|---|"]
     for r in runs:
         s = r["summary"]["retrieval"]
-        name = label(r["config"]) + (" (current)" if r["config"] == current else "")
+        same = all(r["config"].get(f) == current.get(f) for f in ("strategy", "size", "overlap", "headers"))
+        name = label(r["config"]) + (" (current)" if same else "")
         out.append(f"| {name} | {r['chunks']:,} | {frac(s['hit@5'])} | {frac(s['answer@1'])} | {frac(s['answer@3'])} "
                    f"| {frac(s['answer@5'])} | {s['answer_mrr@10']} |")
 

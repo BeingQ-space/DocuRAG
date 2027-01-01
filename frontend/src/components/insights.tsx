@@ -9,6 +9,13 @@ import { API_URL, PROVIDER_LABEL, useChat, type Conversation, type Turn } from "
 
 // ---------- shapes returned by GET /stats ----------
 
+
+// How passages are found: "Meaning only", or "Meaning and keywords", plus the reranker if one is set.
+export function searchLabel(retrieval?: string, reranker?: string): string {
+  const base = retrieval === "hybrid" ? "Meaning and keywords" : "Meaning only";
+  return reranker ? `${base}, reranked with ${reranker.split("/").pop()}` : base;
+}
+
 type Failed = { error: string };
 
 type SystemStats = {
@@ -56,6 +63,8 @@ type IndexStats = {
   chunk_strategy?: string;
   chunk_headers?: boolean;
   chunk_overlap: number;
+  retrieval?: string;
+  reranker?: string;
 };
 
 type Stats = {
@@ -403,6 +412,7 @@ function IndexCard({ i }: { i?: IndexStats | Failed }) {
                 "Chunking",
                 `${i.chunk_strategy === "sentences" ? "by sentence, " : ""}${i.chunk_size} characters, ${i.chunk_overlap} overlap${i.chunk_headers ? ", with headers" : ""}`,
               ],
+              ["Search", searchLabel(i.retrieval, i.reranker)],
               ["Collection", i.collection],
             ]}
           />

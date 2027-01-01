@@ -32,3 +32,5 @@ qa_history_*.txt
 evals/results/*
 !evals/results/latest.md
 !evals/results/sweep-latest.md
+!evals/results/compare-latest.md
+!evals/results/local-*.md

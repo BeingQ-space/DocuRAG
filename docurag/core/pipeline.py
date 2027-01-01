@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 1 class, 42 functions, and one main.
+P.S. File contains 5 sections, 2 classes, 48 functions, and one main.
 """
 
 
@@ -30,7 +30,9 @@ import datetime
 import hashlib
 import json
 import os
+import math
 import re
+from collections import Counter
 import time
 import urllib.request
 from pathlib import Path
@@ -42,6 +44,7 @@ from langchain_anthropic import ChatAnthropic
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_ollama import ChatOllama
@@ -64,7 +67,8 @@ CHUNK_STRATEGY = os.environ.get("CHUNK_STRATEGY", "sentences") # "sentences": re
                                                                # (default: best in the evaluation sweep);
                                                                # "lines": split at the PDF's line breaks (the original)
 CHUNK_HEADERS = os.environ.get("CHUNK_HEADERS", "0") == "1" # start each chunk with its document and page
-LEGACY_CHUNKING = {"strategy": "lines", "size": 500, "overlap": 50, "headers": False} # indexes built before settings were saved
+LEGACY_CHUNKING = {"strategy": "lines", "size": 500, "overlap": 50, "headers": False,
+                   "embedding": "onnx:sentence-transformers/all-MiniLM-L6-v2"} # indexes built before settings were saved
 CHUNKING_FILE = "docurag_chunking.json"                    # saved next to the index
 GENERAL_LABEL = "[General knowledge, not from the user's documents]" # marks Freeform answers in history
 
@@ -87,6 +91,26 @@ EMBEDDING_MODEL = os.environ.get(
     "sentence-transformers/all-MiniLM-L6-v2"
 ) # for both backends
 _EMBEDDING_CACHE = {} # (backend, model) -> embedding object
+DEFAULT_EMBEDDING = "onnx:sentence-transformers/all-MiniLM-L6-v2" # what indexes built before this was saved used
+
+# Query and document prefixes that some embedding models were trained with.
+# fastembed documents them but doesn't add them, so DocuRAG does; only the text
+# being embedded gets them, never the stored passages.
+EMBEDDING_PREFIXES = {
+    "embeddinggemma": ("task: search result | query: ", "title: none | text: "),
+    "qwen3-embedding": ("Instruct: Given a question, retrieve passages from documents that answer it\nQuery:", ""),
+    "nomic-embed-text": ("search_query: ", "search_document: "),
+    "multilingual-e5": ("query: ", "passage: "),
+}
+
+# Retrieval: set in .env. "hybrid" (the default) searches by meaning and by
+# keywords (BM25) and merges both with reciprocal rank fusion; "dense" searches
+# by meaning only. Hybrid ranked answers higher in the comparison (MRR 0.682 -> 0.772).
+RETRIEVAL = os.environ.get("RETRIEVAL", "hybrid").lower()
+RERANKER = os.environ.get("RERANKER", "").strip()             # a fastembed cross-encoder, e.g. jinaai/jina-reranker-v1-tiny-en; empty = off
+RETRIEVAL_CANDIDATES = int(os.environ.get("RETRIEVAL_CANDIDATES", 20)) # passages gathered before merging or reranking
+_KEYWORD_INDEX = {"key": None, "index": None}               # rebuilt when the stored chunks change
+_RERANKERS = {}                                             # model name -> loaded cross-encoder
 
 ROUTE_SCHEMA = { # the planner's forced reply shape (see plan_message)
     "title": "route_message",
@@ -107,7 +131,12 @@ PUBLIC_PDF_URLS = [
 
 USE_OLLAMA = os.environ.get("USE_OLLAMA", "0") == "1"
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b") # cites far more reliably than llama3.2 in the evaluation
+# Thinking models (e.g. Qwen3.5) write a long hidden reasoning before each answer:
+# in a test, 1,364 tokens in 46 s versus 45 tokens in 1.9 s with thinking off.
+# Off by default; "on" lets them think (the reasoning is kept out of the answer).
+OLLAMA_THINK = os.environ.get("OLLAMA_THINK", "off").strip().lower() in ("1", "on", "true", "yes")
+_OLLAMA_THINKERS = {}                                        # model -> whether Ollama reports it can think
 
 PROVIDER_DEFAULT_MODEL = {  # per-provider fallback model when user gives none
     "anthropic": ANTHROPIC_MODEL,
@@ -184,6 +213,40 @@ def ensure_paths():
 
 # ___ SECTION 2: PDF INGESTION & INDEXING ___
 # FUNCTION 5
+def embedding_prefixes(model):
+    """
+    The query and document prefixes an embedding model was trained with.
+
+    Args:
+        model: The embedding model's name.
+
+    Returns:
+        (query prefix, document prefix); empty strings for models that use none.
+    """
+
+    name = (model or "").lower()
+    for key, prefixes in EMBEDDING_PREFIXES.items():
+        if key in name:
+            return prefixes
+
+    return ("", "")
+
+
+# CLASS 1
+class PrefixedEmbeddings(Embeddings):
+    """Adds a model's query and document prefixes before embedding; stored text is unchanged."""
+
+    def __init__(self, inner, query_prefix, doc_prefix):
+        self.inner, self.query_prefix, self.doc_prefix = inner, query_prefix, doc_prefix
+
+    def embed_documents(self, texts):
+        return self.inner.embed_documents([self.doc_prefix + t for t in texts])
+
+    def embed_query(self, text):
+        return self.inner.embed_query(self.query_prefix + text)
+
+
+# FUNCTION 6
 def build_embeddings(backend=None, model=None):
     """
     Builds and caches an embedding function for the requested backend.
@@ -215,12 +278,15 @@ def build_embeddings(backend=None, model=None):
         embeddings = FastEmbedEmbeddings(model_name=model)
     else:
         raise ValueError(f"Unknown embedding backend: {backend}")
+    query_prefix, doc_prefix = embedding_prefixes(model)
+    if query_prefix or doc_prefix:
+        embeddings = PrefixedEmbeddings(embeddings, query_prefix, doc_prefix)
     
     _EMBEDDING_CACHE[key] = embeddings
 
     return embeddings
 
-# FUNCTION 6
+# FUNCTION 7
 def download_pdfs(urls, dest_path):
     """
     Downloads any configured public PDF URLs into the destination folder. Skips URLs whose
@@ -251,7 +317,7 @@ def download_pdfs(urls, dest_path):
     return downloaded
 
 
-# FUNCTION 7
+# FUNCTION 8
 def load_and_chunk(pdf_paths: List[Path], passwords=None):
     """
     Loads documents (PDFs and images, with OCR where needed), splits them into
@@ -323,7 +389,7 @@ def load_and_chunk(pdf_paths: List[Path], passwords=None):
     return all_chunks, chunked_pdf_names
 
 
-# FUNCTION 8
+# FUNCTION 9
 def get_vectordb(embeddings):
     """
     Opens (or creates) the persistent Chroma collection.
@@ -342,7 +408,7 @@ def get_vectordb(embeddings):
     )
 
 
-# FUNCTION 9
+# FUNCTION 10
 def chroma_collection_is_nonempty():
     """
     Check whether the persisted Chroma collection contains any documents.
@@ -368,7 +434,7 @@ def chroma_collection_is_nonempty():
     return len(ids) > 0
 
 
-# FUNCTION 10
+# FUNCTION 11
 def add_new_pdfs_if_needed():
     """
     Ingests new or changed PDFs into the vector store, using the manifest to skip 
@@ -384,8 +450,10 @@ def add_new_pdfs_if_needed():
 
     # chunking settings changed since the index was built? rebuild it from the PDFs
     saved = load_chunking() or (LEGACY_CHUNKING if chroma_collection_is_nonempty() else None)
+    if saved is not None and "embedding" not in saved:
+        saved = {**saved, "embedding": DEFAULT_EMBEDDING}            # saved before the model was recorded
     if saved is not None and saved != chunking_settings():
-        print(f"Chunking changed ({saved} -> {chunking_settings()}); rebuilding the index from your PDFs.")
+        print(f"Index settings changed ({saved} -> {chunking_settings()}); rebuilding the index from your PDFs.")
         reset_index()
 
     embeddings = build_embeddings()
@@ -453,7 +521,7 @@ def add_new_pdfs_if_needed():
 
 
 # ___ SECTION 3: LLM SELECTION ___
-# FUNCTION 11
+# FUNCTION 12
 def describe_active_model(llm_kwargs=None):
     """
     Resolve the provider/model that a query would use, without building the LLM.
@@ -473,7 +541,32 @@ def describe_active_model(llm_kwargs=None):
     return provider, model
 
 
-# FUNCTION 12
+# FUNCTION 13
+def ollama_can_think(model):
+    """
+    Whether Ollama reports that a model can think (its "thinking" capability).
+
+    Args:
+        model: The Ollama model name.
+
+    Returns:
+        True or False; None when Ollama can't be asked (then the model's own
+        default applies, and it's asked again next time).
+    """
+
+    if model in _OLLAMA_THINKERS:
+        return _OLLAMA_THINKERS[model]
+    try:
+        import ollama
+        can = "thinking" in (ollama.show(model).capabilities or [])
+    except Exception:
+        return None
+    _OLLAMA_THINKERS[model] = can
+
+    return can
+
+
+# FUNCTION 14
 def build_llm(provider=None, model=None, api_key=None, base_url=None):
     """
     Builds a chat LLM. If no args, falls back to module env defaults.
@@ -497,7 +590,11 @@ def build_llm(provider=None, model=None, api_key=None, base_url=None):
     provider = (provider or ("ollama" if USE_OLLAMA else "anthropic")).lower()
 
     if provider == "ollama":
-        return ChatOllama(model=model or OLLAMA_MODEL)
+        name = model or OLLAMA_MODEL
+        kwargs = {"model": name}
+        if ollama_can_think(name):
+            kwargs["reasoning"] = OLLAMA_THINK       # sent to Ollama as "think"; other models get no setting
+        return ChatOllama(**kwargs)
     
     if provider == "anthropic":
         kwargs = {"model": model or ANTHROPIC_MODEL}
@@ -545,7 +642,7 @@ def build_llm(provider=None, model=None, api_key=None, base_url=None):
 
 
 # ___ SECTION 4: RETRIEVAL & ANSWERING ___
-# FUNCTION 13
+# FUNCTION 15
 def format_retrieval_context(docs, numbers=None):
     """
     Formats retrieved chunks into a numbered context block for the prompt.
@@ -572,7 +669,7 @@ def format_retrieval_context(docs, numbers=None):
     return "\n\n".join(blocks)
 
 
-# FUNCTION 14
+# FUNCTION 16
 def docs_citations(docs):
     """
     Builds the numbered citation list aligned with the prompt's [n] markers.
@@ -593,30 +690,168 @@ def docs_citations(docs):
     return out
 
 
-# FUNCTION 15
+# FUNCTION 17
+def _keyword_tokens(text):
+    """
+    Words for keyword search: lowercased, common words dropped. Terms like
+    "1041-ES" or "164.514" are kept whole and also split into their parts.
+    """
+
+    tokens = []
+    for term in re.findall(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*", text.lower()):
+        if term in _STOPWORDS:
+            continue
+        tokens.append(term)
+        parts = re.split(r"[.\-]", term)
+        if len(parts) > 1:
+            tokens.extend(p for p in parts if p and p not in _STOPWORDS)
+
+    return tokens
+
+
+_STOPWORDS = set("""a an and are as at be by can do does for from has have how i if in is it its of on or
+that the their there these this to was what when where which who why will with you your""".split())
+
+
+# FUNCTION 18
+def keyword_search(query, n):
+    """
+    Keyword (BM25) search over every stored chunk. The index is rebuilt only
+    when the set of stored chunks changes.
+
+    Args:
+        query: The question.
+        n: How many chunks to return.
+
+    Returns:
+        Up to n chunk Documents, best first, each with metadata["keyword_score"].
+    """
+
+    collection = get_vectordb(build_embeddings())._collection
+    ids = collection.get(include=[])["ids"]
+    key = (str(CHROMA_PATH), hash(tuple(sorted(ids))))
+    if _KEYWORD_INDEX["key"] != key:
+        data = collection.get(include=["documents", "metadatas"])
+        docs = [Document(page_content=t or "", metadata=m or {}, id=i)
+                for i, t, m in zip(data["ids"], data["documents"], data["metadatas"])]
+        counts = [Counter(_keyword_tokens(d.page_content)) for d in docs]
+        df = Counter(term for c in counts for term in c)
+        lengths = [sum(c.values()) for c in counts]
+        _KEYWORD_INDEX.update(key=key, index={
+            "docs": docs, "counts": counts, "df": df, "lengths": lengths,
+            "avg": (sum(lengths) / len(lengths)) if lengths else 0.0})
+    index = _KEYWORD_INDEX["index"]
+    total = len(index["docs"])
+    if not total:
+        return []
+
+    k1, b = 1.5, 0.75
+    terms = set(_keyword_tokens(query))
+    scored = []
+    for i, counts in enumerate(index["counts"]):
+        score = 0.0
+        for term in terms:
+            tf = counts.get(term, 0)
+            if not tf:
+                continue
+            idf = math.log(1 + (total - index["df"][term] + 0.5) / (index["df"][term] + 0.5))
+            score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * index["lengths"][i] / (index["avg"] or 1)))
+        if score > 0:
+            scored.append((score, i))
+    scored.sort(reverse=True)
+    out = []
+    for score, i in scored[:n]:
+        d = index["docs"][i]
+        doc = Document(page_content=d.page_content, metadata={**d.metadata, "keyword_score": round(score, 3)}, id=d.id)
+        out.append(doc)
+
+    return out
+
+
+# FUNCTION 19
+def fuse_results(dense, keyword, k=60):
+    """
+    Merges meaning and keyword results with reciprocal rank fusion: each list
+    adds 1 / (k + rank) for every chunk it found.
+
+    Returns:
+        The merged chunk Documents, best first, each with metadata["found_by"]
+        ("meaning", "keywords", or "both").
+    """
+
+    def key(d):
+        return d.id or (d.metadata.get("source"), d.metadata.get("page"), d.page_content[:200])
+
+    scores, docs, found = {}, {}, {}
+    for name, results in (("meaning", dense), ("keywords", keyword)):
+        for rank, d in enumerate(results, start=1):
+            kk = key(d)
+            scores[kk] = scores.get(kk, 0.0) + 1.0 / (k + rank)
+            if kk in docs:
+                docs[kk].metadata.update({m: v for m, v in d.metadata.items() if m not in docs[kk].metadata})
+            else:
+                docs[kk] = d
+            found.setdefault(kk, set()).add(name)
+    order = sorted(scores, key=scores.get, reverse=True)
+    for kk in order:
+        docs[kk].metadata["found_by"] = "both" if len(found[kk]) == 2 else next(iter(found[kk]))
+
+    return [docs[kk] for kk in order]
+
+
+# FUNCTION 20
+def rerank(query, docs, model):
+    """
+    Rescores chunks with a local cross-encoder (fastembed, no PyTorch), which
+    reads the question and each passage together.
+
+    Returns:
+        The chunks, best first, each with metadata["rerank_score"] (higher = closer).
+    """
+
+    if not docs:
+        return docs
+    if model not in _RERANKERS:
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+        _RERANKERS[model] = TextCrossEncoder(model_name=model)
+    scores = list(_RERANKERS[model].rerank(query, [d.page_content for d in docs]))
+    for d, score in zip(docs, scores):
+        d.metadata["rerank_score"] = round(float(score), 4)
+
+    return sorted(docs, key=lambda d: d.metadata["rerank_score"], reverse=True)
+
+
+# FUNCTION 21
 def retrieve_top_k(query: str, k: int = 5):
     """
-    Embeds the query and returns the k most similar chunks from the vector store.
+    Finds the k chunks that best match the query: by meaning (embeddings), and
+    with RETRIEVAL=hybrid also by keywords (BM25), merged by rank fusion; with a
+    RERANKER set, the gathered candidates are then rescored by a cross-encoder.
 
     Args:
         query: The user's question.
         k: No. of chunks to retrieve (default: 5)
-    
+
     Returns:
         A list of the top-k matching chunk Documents.
     """
 
-    embeddings = build_embeddings()
-    vector_db = get_vectordb(embeddings)
+    hybrid, reranker = RETRIEVAL == "hybrid", RERANKER
+    n = max(k, RETRIEVAL_CANDIDATES) if (hybrid or reranker) else k
+    vector_db = get_vectordb(build_embeddings())
     docs = []
-    for doc, score in vector_db.similarity_search_with_score(query, k=k):
+    for doc, score in vector_db.similarity_search_with_score(query, k=n):
         doc.metadata["distance"] = round(float(score), 4) # lower = closer; shown in Trace and Citations
         docs.append(doc)
+    if hybrid:
+        docs = fuse_results(docs, keyword_search(query, n))
+    if reranker:
+        docs = rerank(query, docs, reranker)
 
-    return docs
+    return docs[:k]
 
 
-# FUNCTION 16
+# FUNCTION 22
 def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False,
                           history=None, route: bool = False):
     """
@@ -735,7 +970,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     return answer_text, citations, docs
 
 
-# FUNCTION 17
+# FUNCTION 23
 def display_page(metadata):
     """
     Converts a chunk's stored page number into the one a reader sees.
@@ -753,7 +988,7 @@ def display_page(metadata):
     return page + 1 if isinstance(page, int) else "unknown"
 
 
-# FUNCTION 18
+# FUNCTION 24
 def response_meta(responses):
     """
     Collects what the provider itself reported about one or more model calls,
@@ -788,7 +1023,7 @@ def response_meta(responses):
     return meta
 
 
-# FUNCTION 19
+# FUNCTION 25
 def history_messages(history):
     """
     Turns earlier (question, answer) pairs into chat messages for the model.
@@ -815,7 +1050,7 @@ def history_messages(history):
     return msgs
 
 
-# FUNCTION 20
+# FUNCTION 26
 def condense_question(llm, history, question):
     """
     Rewrites a follow-up (e.g. "turn that into bullet points") into a standalone
@@ -850,7 +1085,7 @@ def condense_question(llm, history, question):
     return (query or question), resp
 
 
-# FUNCTION 21
+# FUNCTION 27
 def remove_chunks(source_name):
     """
     Deletes every chunk that came from one PDF, using a direct PersistentClient
@@ -879,7 +1114,7 @@ def remove_chunks(source_name):
     return len(ids)
 
 
-# FUNCTION 22
+# FUNCTION 28
 def clean_answer(text):
     """
     Removes context labels a model sometimes copies into its answer, such as
@@ -896,7 +1131,7 @@ def clean_answer(text):
     return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
 
 
-# FUNCTION 23
+# FUNCTION 29
 def message_text(resp):
     """
     Plain text of a model reply, whether it came as a string or as content blocks.
@@ -916,7 +1151,7 @@ def message_text(resp):
     return str(content).strip()
 
 
-# FUNCTION 24
+# FUNCTION 30
 def plan_message(llm, history, question):
     """
     Decides in one quick call whether a message needs a document search, and
@@ -993,7 +1228,7 @@ def plan_message(llm, history, question):
     return "search", (query or question), resp
 
 
-# FUNCTION 25
+# FUNCTION 31
 def chat_reply(llm, history, question):
     """
     Answers a message that needs no document search (small talk, questions
@@ -1035,7 +1270,7 @@ def chat_reply(llm, history, question):
     ])
 
 
-# FUNCTION 26
+# FUNCTION 32
 def join_soft_breaks(text):
     """
     Rejoins the line breaks a PDF puts at the end of every printed line, so the
@@ -1055,19 +1290,21 @@ def join_soft_breaks(text):
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
-# FUNCTION 27
+# FUNCTION 33
 def chunking_settings():
     """
-    The chunking settings in effect, as one comparable dict.
+    The settings an index depends on, as one comparable dict: chunking and the
+    embedding model (vectors from different models can't be mixed).
 
     Returns:
-        A dict with strategy, size, overlap, and headers.
+        A dict with strategy, size, overlap, headers, and embedding.
     """
 
-    return {"strategy": CHUNK_STRATEGY, "size": CHUNK_SIZE, "overlap": CHUNK_OVERLAP, "headers": CHUNK_HEADERS}
+    return {"strategy": CHUNK_STRATEGY, "size": CHUNK_SIZE, "overlap": CHUNK_OVERLAP, "headers": CHUNK_HEADERS,
+            "embedding": f"{EMBEDDING_BACKEND.lower()}:{EMBEDDING_MODEL}"}
 
 
-# FUNCTION 28
+# FUNCTION 34
 def load_chunking():
     """
     The chunking settings the index was built with, saved next to the index.
@@ -1082,7 +1319,7 @@ def load_chunking():
         return None
 
 
-# FUNCTION 29
+# FUNCTION 35
 def save_chunking():
     """Records the current chunking settings next to the index."""
 
@@ -1090,7 +1327,7 @@ def save_chunking():
     (CHROMA_PATH / CHUNKING_FILE).write_text(json.dumps(chunking_settings()), encoding="utf-8")
 
 
-# FUNCTION 30
+# FUNCTION 36
 def reset_index():
     """
     Empties the index so the next ingest re-adds every PDF: deletes the Chroma
@@ -1112,7 +1349,7 @@ def reset_index():
     (CHROMA_PATH / CHUNKING_FILE).unlink(missing_ok=True)
 
 
-# FUNCTION 31
+# FUNCTION 37
 def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, history=None):
     """
     Answers from the model's own knowledge (Freeform mode): no search, no
@@ -1151,26 +1388,26 @@ def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, histor
     return answer, [], []
 
 
-# CLASS 1
+# CLASS 2
 class PasswordRequired(Exception):
     """A PDF that can't be opened without its password."""
 
 
-# FUNCTION 32
+# FUNCTION 38
 def _now_iso():
     """The current time in UTC, ISO 8601 to the second (stored, never shown unless asked)."""
 
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-# FUNCTION 33
+# FUNCTION 39
 def _ms_since(t0):
     """Milliseconds since a time.perf_counter() reading, rounded."""
 
     return round((time.perf_counter() - t0) * 1000)
 
 
-# FUNCTION 34
+# FUNCTION 40
 def document_files():
     """
     The documents in PDF_PATH: PDFs and supported images, sorted by name.
@@ -1186,14 +1423,14 @@ def document_files():
                   key=lambda p: p.name.lower())
 
 
-# FUNCTION 35
+# FUNCTION 41
 def is_image(path):
     """Whether a file is one of the supported image types (read with OCR)."""
 
     return Path(path).suffix.lower() in IMAGE_EXTENSIONS
 
 
-# FUNCTION 36
+# FUNCTION 42
 def ocr_available():
     """
     Whether OCR can run: OCR isn't turned off and the OCR packages are installed.
@@ -1213,7 +1450,7 @@ def ocr_available():
     return True
 
 
-# FUNCTION 37
+# FUNCTION 43
 def ocr_lines_in_order(boxes, texts, width):
     """
     Puts OCR'd lines in reading order. OCR reads straight across a page, which
@@ -1251,7 +1488,7 @@ def ocr_lines_in_order(boxes, texts, width):
     return ordered
 
 
-# FUNCTION 38
+# FUNCTION 44
 def ocr_image(image):
     """
     Reads the text in an image with the bundled offline OCR models.
@@ -1276,7 +1513,7 @@ def ocr_image(image):
     return "\n".join(ocr_lines_in_order(boxes, texts, image.width))
 
 
-# FUNCTION 39
+# FUNCTION 45
 def pdf_lock_state(path, password=""):
     """
     How a PDF is protected: "none", "open" (encrypted, but opens without a
@@ -1300,7 +1537,7 @@ def pdf_lock_state(path, password=""):
         return "locked"
 
 
-# FUNCTION 40
+# FUNCTION 46
 def load_document(path, password=None):
     """
     Loads one document as pages. PDFs use their text layer; pages with almost no
@@ -1348,7 +1585,7 @@ def load_document(path, password=None):
     return pages
 
 
-# FUNCTION 41
+# FUNCTION 47
 def index_locked_document(name, password):
     """
     Indexes a password-protected PDF with its password. The password is used
@@ -1389,7 +1626,7 @@ def index_locked_document(name, password):
 
 
 # ___ SECTION 5: CLI HELPERS & MAIN ___
-# FUNCTION 42
+# FUNCTION 48
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).
