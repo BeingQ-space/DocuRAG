@@ -18,7 +18,7 @@ Scoring functions for the evaluation set: no model and no index needed, so
 they're fast and fully testable. The citation check mirrors the web app's
 (frontend/src/components/citation-check.ts) so both report the same thing.
 
-P.S. File contains 3 sections and 11 functions.
+P.S. File contains 3 sections and 13 functions.
 """
 
 
@@ -197,9 +197,17 @@ def cited_sentences(answer):
         A list of (sentence, [indexes]) pairs, uncited sentences included.
     """
 
-    units = [u.strip() for line in (answer or "").split("\n") for u in re.split(r"(?<=[.!?])\s+", line) if u.strip()]
+    return [(s, i) for s, i, _line in _sentences_with_lines(answer)]
+
+
+# FUNCTION 9
+def _sentences_with_lines(answer):
+    """The same split, as (sentence, [indexes], line): which line (paragraph or list item) it's on."""
+
+    units = [(u.strip(), n) for n, line in enumerate((answer or "").split("\n"))
+             for u in re.split(r"(?<=[.!?])\s+", line) if u.strip()]
     out = []
-    for unit in units:
+    for unit, line in units:
         rest = unit
         lead = re.match(r"^((?:\[\d+\]\s*)+)(.*)$", unit)
         if lead and out:
@@ -208,13 +216,54 @@ def cited_sentences(answer):
         if not rest.strip():
             continue
         indexes = [int(n) for n in re.findall(r"\[(\d+)\]", rest)]
-        sentence = re.sub(r"\s+", " ", re.sub(r"^[\s*+\-•#>]+", "", re.sub(r"\s*\[\d+\]", "", rest))).strip()
-        out.append((sentence, indexes))
+        sentence = re.sub(r"\s+", " ", re.sub(r"\*\*", "", re.sub(r"^[\s*+\-•#>]+", "", re.sub(r"\s*\[\d+\]", "", rest)))).strip()
+        out.append((sentence, indexes, line))
 
-    return [(s, i) for s, i in out if s]
+    return [u for u in out if u[0]]
 
 
-# FUNCTION 9
+# FUNCTION 10
+def uncited_statements(answer, passages=None):
+    """
+    Substantive statements with no citation at all (they may come from the
+    model's own training rather than the documents). Same rules as the web app:
+    questions, first-person offers, and sentences about the sources don't count,
+    and neither do short lines (fewer than 6 key words). A statement right next
+    to a cited one, in the same paragraph or list item, counts as covered when
+    enough of its key words are in that neighbor's passages ("A. B [1].").
+
+    Args:
+        answer: The model's answer.
+        passages: Optional [{"index", "text"}] of the retrieved passages; without
+            them no statement counts as covered.
+
+    Returns:
+        The uncited statements, in order.
+    """
+
+    def meta(sentence):
+        return (sentence.endswith("?")
+                or re.match(r"^(i|i'm|i’m|i'll|i’ll|let me|if you|would you|feel free|here is|here are|here's|here’s)\b",
+                            sentence, re.IGNORECASE)
+                or re.search(r"\b(context|documents?|passages?|sources?|pdfs?)\b", sentence, re.IGNORECASE))
+
+    units = _sentences_with_lines(answer)
+    pools = {p["index"]: key_words(p["text"]) for p in (passages or [])}
+
+    def covered(i):
+        words = key_words(units[i][0])
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(units) and units[j][2] == units[i][2] and units[j][1]:
+                pool = set().union(*(pools.get(n, set()) for n in units[j][1]))
+                if pool and len(words & pool) / len(words) >= SUPPORT_THRESHOLD:
+                    return True
+        return False
+
+    return [s for i, (s, indexes, _line) in enumerate(units)
+            if not indexes and not meta(s) and len(key_words(s)) >= 6 and not covered(i)]
+
+
+# FUNCTION 11
 def check_citations(answer, passages):
     """
     Judges each cited sentence against the union of the passages it cites: the
@@ -245,7 +294,7 @@ def check_citations(answer, passages):
 
 ########################################################################
 # ___ SECTION 3: RETRIEVAL ___
-# FUNCTION 10
+# FUNCTION 12
 def gold_match(source, page, gold):
     """
     Whether a retrieved passage comes from one of the expected pages.
@@ -268,7 +317,7 @@ def gold_match(source, page, gold):
     return any(normalize_source(g["source"]) == s and page in g["pages"] for g in gold)
 
 
-# FUNCTION 11
+# FUNCTION 13
 def first_gold_rank(retrieved, gold):
     """
     The 1-based rank of the first retrieved passage from an expected page.

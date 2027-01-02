@@ -14,6 +14,7 @@ const TABS: { label: string; href?: string }[] = [
   { label: "Chat", href: "/" },
   { label: "Documents", href: "/documents" },
   { label: "Database", href: "/database" },
+  { label: "Network", href: "/network" },
   { label: "Insights", href: "/insights" },
   { label: "Settings", href: "/settings" },
 ];

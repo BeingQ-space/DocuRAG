@@ -37,20 +37,23 @@ Language models don't know what's in your private documents, and when they don't
 </table>
 
 ## Features
-- **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages. Click any marker or source chip to open that passage, highlighted, even for earlier answers.
-- **A citation check on every answer.** Claims whose cited passage shares few of their key words are flagged, and so are factual statements with no citation at all.
-- **Small talk stays small.** A quick routing step answers greetings and questions about DocuRAG itself without searching your documents. Small local models get a constrained output format so they route reliably too.
+- **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages. Click any marker or source chip to open that passage, highlighted, even for earlier answers, then **view the page itself**: the PDF page as it looks, with the passage marked on it (or the text around it, for text, Markdown, web, and Word files).
+- **Answers you can read as they're written.** Words appear as the model writes them, with the live steps above them, and **Stop** ends the work on the server, not only in the browser. Turn it off in Settings > Answers to wait for the finished answer instead.
+- **A citation check on every answer.** Claims whose cited passage shares few of their key words are flagged, and so are factual statements with no citation at all, unless the citation right next to them, in the same paragraph, covers them too (models often cite two sentences at once).
+- **Small talk stays small.** A quick routing step answers greetings and questions about the conversation without searching your documents. Small local models get a constrained output format so they route reliably too, and if a reply without a search states facts anyway, it's set aside and your documents are searched instead. Follow-up questions are rewritten into a search query the same careful way, and a rewrite that comes back as an answer is thrown out.
 - **Two ways to answer.** Single-pass retrieves a fixed number of passages. Agentic mode lets the model decide whether, what, and how often to search, with every step in a trace.
 - **Sourced or Freeform, per chat.** Sourced answers come only from your files, with citations. Switch a chat to Freeform to ask the model directly, from its own knowledge; Freeform answers are clearly labeled, never cited, and never passed off as coming from your files.
+- **Copy what you need.** Copy an answer alone, with its sources, or with its details (the model as reported, tokens, time, mode, and the documents asked within), as chosen in Settings > Answers, and copy any answer's Trace as Markdown.
 - **Conversations with memory.** Follow-up questions understand earlier turns. Edit a question or retry an answer to get a new version (arrows flip between them), and search across all chats.
 - **Bring your own files.** Upload or drag and drop PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown files (cited by line and section), web pages, and Word files (cited by section and paragraph). Scanned pages and images are read with OCR that runs entirely offline, two-column pages in reading order. Copy-protected PDFs open normally; password-protected ones unlock with their password, which is used once and never stored. Password-protect any file yourself: download an encrypted copy, or protect the stored file (images become PDFs). A SHA-256 manifest skips unchanged files, and re-indexing a changed file replaces its old passages instead of duplicating them. Filter and sort your library by type, status, OCR, protection, size, or date.
+- **Ask within chosen documents.** Group documents into collections on the Documents page, then point a chat at one of them (or at files you tick) from the button beside the message box. Searches, the agent's tool, and the document list the model sees are all limited to that choice; everything else in your library is left out.
 - **Look inside the index.** Browse stored chunks and test retrieval with distance scores.
-- **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made. Filter the chat-based cards by time, model, mode, or chat; sort the tables; hide cards you don't need; and see a map of where DocuRAG connected this session.
+- **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made. Filter the chat-based cards by time, model, mode, or chat; sort the tables; and hide cards you don't need; the two columns balance themselves by height.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
 - **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer. Hover the model in the header to see its status: whether a local model is awake (loaded, with its memory and GPU share) or asleep, put it to sleep to free the memory, wake it ahead of a question, or keep it awake longer. Settings > Models & keys manages local models (wake, sleep, remove, download one sized for your Mac or from a link, or drop in a GGUF file you already have) and cloud API keys, kept in the macOS Keychain, with show, copy, check, replace, and remove; new chats can start with a model of your choice.
-- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. An Internet access switch turns off every outside connection, and a live Network view shows each one that happens, down to exactly what was sent. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md). The Online or Offline button in the header summarizes it at a glance.
+- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. Its files are readable only by your account, and the API answers only requests carrying DocuRAG's access key. An Internet access switch turns off every outside connection, and a live Network tab shows each one that happens, down to exactly what was sent: destinations grouped by parent domain (like Little Snitch), rules to allow or block any destination (or block everything you haven't allowed), filters for connections, cloud requests, blocked attempts, and refused incoming requests, search, a map, and the operating system's own view. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md). The Online or Offline button in the header summarizes it at a glance.
 - **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse. Your own instructions to the model (tone, length, language, audience), added to DocuRAG's or replacing them for Sourced answers.
-- **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default, in your choice of time zone and format), an activity chart (off by default), system details, message times, and document names in charts. A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
+- **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default), an activity chart (off by default), system details, message times, and document names in charts. Settings > Date & time decides how every date, time, and number is written: how long ago, the date, or ISO 8601; the time zone; the region's conventions; a 12- or 24-hour clock; whether the time of day shows at all (off by default); and whether copies and exports carry times (off by default). A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
 
 ## How it works
 
@@ -129,7 +132,7 @@ Search by meaning and keywords became the default after the retrieval comparison
 
 Keyword search ranks answers higher at almost no cost. The larger reranker finds the most answers, but adds about 1.8 s per question on a laptop CPU and needs about 1.1 GB, so it stays optional (`RERANKER` in `.env`).
 
-To compare embedding models and search modes the same way, `uv run python -m docurag.evaluation.compare` builds a temporary index per embedding model and scores search by meaning, by meaning and keywords, and with each reranker, including the questions that hinge on exact terms, in `evals/results/compare-latest.md`. The first run downloads the models (about 3 GB in all, so check your free space); a model that won't fit is skipped and the report covers whatever finished. Settings > Storage & cache can remove the ones you don't keep. EmbeddingGemma currently fails to load in fastembed's download layout with the onnxruntime DocuRAG uses (its weights sit in a separate file that onnxruntime refuses to follow), so the comparison records it as failed and moves on.
+To compare embedding models and search modes the same way, `uv run python -m docurag.evaluation.compare` builds a temporary index per embedding model and scores search by meaning, by meaning and keywords, and with each reranker, including the questions that hinge on exact terms, in `evals/results/compare-latest.md`. The first run downloads the models (about 3 GB in all, so check your free space); a model that won't fit is skipped and the report covers whatever finished. Settings > Storage & cache can remove the ones you don't keep. Models whose weights sit in a separate file, like EmbeddingGemma, load too: the download cache links those files into different folders, which onnxruntime refuses, so DocuRAG turns the links into hard links in the model's own folder the first time (no extra disk space).
 
 Questions whose documents aren't indexed are skipped and reported. See [evals/README.md](evals/README.md) to add questions.
 
@@ -162,7 +165,7 @@ Pick **one** of these two ways. Each starts everything DocuRAG needs (the API on
 ./scripts/serve.sh
 ```
 
-This builds the web app (about a minute), then starts the API and the web app together. Open **http://localhost:3000** when it says so; Ctrl+C stops both. You don't need to start `uvicorn` yourself. If port 8000 or 3000 is already taken (for example by a DocuRAG started in another terminal), the script says which program holds it and stops, so stop that one first.
+This builds the web app (about a minute), then starts the API and the web app together, and opens DocuRAG in your browser with its access key in the link (it's printed too; your browser remembers the key, so after that plain **http://localhost:3000** works). Ctrl+C stops both. You don't need to start `uvicorn` yourself. If port 8000 or 3000 is already taken (for example by a DocuRAG started in another terminal), the script says which program holds it and stops, so stop that one first.
 
 **Working on DocuRAG's code: two terminals**, with changes reloading as you save.
 
@@ -174,7 +177,7 @@ uv run uvicorn docurag.api:app --reload --host 127.0.0.1 --port 8000
 cd frontend && npm run dev
 ```
 
-Open **http://localhost:3000**. Both ways listen on this machine only (`127.0.0.1`), so other devices on your network can't reach DocuRAG.
+Open the link `uv run python -m docurag.core.access` prints (once per browser). Both ways listen on this machine only (`127.0.0.1`), so other devices on your network can't reach DocuRAG, and the API answers only requests carrying DocuRAG's access key, so other programs and accounts on this machine can't either.
 
 Then add PDFs or images on the Documents page, or put them in `pdf_db/` and click **Index new files** in Settings.
 
@@ -184,7 +187,7 @@ Then add PDFs or images on the Documents page, or put them in `pdf_db/` and clic
 | Docker (API) | `docker compose up --build` | :8000 |
 | One question from the CLI | `QUERY="What is PHI?" uv run python -m docurag.core.pipeline` | prints retrieval and a cited answer |
 
-With Docker running, the web app from `npm run dev` works against it as usual.
+With Docker running, the web app from `npm run dev` works against it as usual; get the link with `docker compose exec api python -m docurag.core.access`.
 
 
 ## Configuration
@@ -200,6 +203,7 @@ Everything is optional except a model: either an API key or Ollama.
 | `INTERNET` | `on` (default) or `off`: whether DocuRAG may connect outside this machine, until you choose in Settings > Privacy (your choice is saved and takes precedence) |
 | `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY` | Other providers (supported, not personally tested; need their `langchain-*` package) |
 | `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
+| `FASTEMBED_CACHE_PATH` | Where downloaded embedding and reranker models are kept (default `~/.cache/docurag/models`; not the system temp folder, which macOS clears). Models an earlier version left in the temp folder are moved there once. |
 | `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2`; larger options include `google/embeddinggemma-300m` and `Qwen/Qwen3-Embedding-0.6B-Q`. Changing it rebuilds the index automatically. |
 | `RETRIEVAL`, `RERANKER`, `RETRIEVAL_CANDIDATES` | Search: `hybrid` (meaning and keywords, merged by rank fusion; the default) or `dense` (meaning only); an optional local reranker, `BAAI/bge-reranker-base` for the best ranking or `jinaai/jina-reranker-v1-tiny-en` for speed; candidates gathered before merging or reranking (default 20). |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `CHUNK_HEADERS` | How PDFs are split: `lines` or `sentences`, characters per chunk, overlap, and `1` to start each chunk with its document and page. Defaults: `sentences`, 500, 50, off (the best setting in the chunking sweep). Changing them rebuilds the index automatically. |
@@ -209,14 +213,23 @@ Everything is optional except a model: either an API key or Ollama.
 See `.env.example` for the full annotated list, including telemetry switches.
 
 ## API
-Interactive docs at **http://localhost:8000/docs** while the API runs.
+Interactive docs at **http://localhost:8000/docs** while the API runs. Every request except `/health` needs DocuRAG's access key in an `X-DocuRAG-Key` header (in the docs page: Authorize). It lives in `.docurag/api-key`, readable by your account only:
+
+```zsh
+curl -s localhost:8000/documents -H "X-DocuRAG-Key: $(cat .docurag/api-key)"
+```
+
+`uv run python -m docurag.core.access --new` makes a new key (every browser then needs the new link); Settings > Privacy has the same button.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/health` | Up, and whether anything is indexed |
+| `GET` | `/health` | Up, and whether anything is indexed (the only one without the key) |
 | `GET` | `/models` | Providers and models available right now |
-| `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge) |
-| `POST` | `/ask/stream` | The same answer, with each stage reported as it happens (server-sent events) |
+| `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge); `"sources": [...]` asks within those documents only |
+| `GET` | `/collections` | The named sets of documents a chat can ask within |
+| `PUT` | `/collections/{name}` | Create a collection, change what's in it, or rename it |
+| `DELETE` | `/collections/{name}` | Remove a collection (the documents stay) |
+| `POST` | `/ask/stream` | The same answer, with each stage and each piece of the answer reported as it happens (server-sent events); `"stream_text": false` waits for the finished answer |
 | `GET` | `/documents` | Every file with its index status (`?with_dates=true` adds added, indexed, and modified times) |
 | `POST` | `/documents` | Upload PDFs or images and index them |
 | `POST` | `/documents/{name}/unlock` | Index a password-protected PDF (the password isn't stored) |
@@ -231,7 +244,14 @@ Interactive docs at **http://localhost:8000/docs** while the API runs.
 | `GET` | `/stats` | System, model, and index statistics |
 | `GET` | `/cache` | What DocuRAG caches (model files, models in memory, old reports), with sizes |
 | `POST` | `/cache/clear` | Clear the chosen caches |
-| `POST` | `/export/pdf` | A chat as a PDF (selectable text, no dates) |
+| `POST` | `/documents/{name}/view` | Where a cited passage came from: a PDF page as a picture with the passage marked, or the text around it |
+| `PUT`, `DELETE` | `/network/rules/{destination}` | Allow or block a destination and everything under it, or remove its rule |
+| `GET` | `/network/local` | This machine's addresses and DNS servers, read locally |
+| `POST` | `/network/public-ip` | Your public address, from api.ipify.org, only when asked |
+| `POST` | `/access/key` | A new access key |
+| `GET`, `POST` | `/access/files` | DocuRAG's files other accounts can read; limit them to yours |
+| `PUT` | `/network/policy` | What happens to destinations without a rule: `allow` (default) or `block` |
+| `POST` | `/export/pdf` | A chat as a PDF (selectable text; dates only if the browser sends them, as Settings > Date & time allows; none in the file's metadata) |
 
 ## Project structure
 ```
@@ -303,7 +323,7 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 - **The citation check is word overlap, not understanding.** Heavily paraphrased claims can be flagged, and a claim that passes isn't proven correct.
 - **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. In the evaluation, both Llama 3.2 (3B) and Qwen3.5 9B stated every expected fact, but Llama cited the expected page for only 16 of 30 questions (Qwen: 27) and answered a question the documents can't answer. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement. The same model needed a constrained output format before it could route small talk reliably.
 - **Chats live in one browser.** They're saved in the browser's local storage (about 5 MB) and aren't synced; use Settings to export a backup or move them to another browser.
-- **Stop is client-side.** It cancels the request in the browser, but the server finishes generating that answer in the background.
+- **Stop needs streaming to be immediate.** With answers streamed (the default), Stop ends the work on the server at the next piece of text. With streaming turned off, the request is dropped in the browser and the server finishes that answer in the background.
 - **Uploads index inside the request.** Large PDFs can take a while, with no progress bar.
 - **Docker covers the API, not the web app,** and using an Ollama server on the host from inside a container needs network setup that hasn't been tested yet.
 - **PDFs and images only.** Other formats (DOCX, HTML, plain text) aren't ingested. OCR reads printed text well but can stumble on handwriting, poor scans, and complex tables, and it's slow on large scanned documents.

@@ -287,7 +287,10 @@ def check(provider):
     if not network.internet_allowed():
         return {"ok": False, "message": "Internet access is off, so the key can't be checked."}
     import httpx
+    from urllib.parse import urlparse
     url, headers = CHECKS[provider]
+    if network.why_blocked(urlparse(url).hostname):
+        return {"ok": False, "message": f"The key can't be checked: {network.why_blocked(urlparse(url).hostname)}"}
     try:
         with network.purpose(f"Checking your {PROVIDERS[provider][1]} API key"):
             code = httpx.get(url, headers=headers(key), timeout=10).status_code

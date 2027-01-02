@@ -156,15 +156,16 @@ def _label(pdf, text, color):
 
 
 # FUNCTION 7
-def chat_pdf(title, messages):
+def chat_pdf(title, messages, exported=None):
     """
     Typesets a chat as a PDF.
 
     Args:
         title: The chat's title.
         messages: Dicts with role ("user", "assistant", or "error"), content,
-            and for answers optionally citations [{index, label}], model, and
-            freeform.
+            optionally when (the time it was sent, already written out), and for
+            answers optionally citations [{index, label}], model, and freeform.
+        exported: When it was exported, already written out, or None for no date.
 
     Returns:
         The PDF's bytes.
@@ -200,7 +201,9 @@ def chat_pdf(title, messages):
     pdf.multi_cell(0, 8.5, clean_title, align="L", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Plex", "", 9)
     pdf.set_text_color(*MUTED)
-    pdf.cell(0, 5, "Exported from DocuRAG", align="L", new_x="LMARGIN", new_y="NEXT")
+    stamp = "".join(ch for ch in (exported or "") if ch in glyphs).strip()
+    pdf.cell(0, 5, f"Exported from DocuRAG, {stamp}" if stamp else "Exported from DocuRAG",
+             align="L", new_x="LMARGIN", new_y="NEXT")
     pdf.set_draw_color(*ACCENT)
     pdf.set_line_width(0.5)
     pdf.line(pdf.l_margin, pdf.get_y() + 2, pdf.w - pdf.r_margin, pdf.get_y() + 2)
@@ -209,13 +212,14 @@ def chat_pdf(title, messages):
     for m in messages:
         role = m.get("role")
         content = m.get("content") or ""
+        when = "".join(ch for ch in (m.get("when") or "") if ch in glyphs).strip()
         if role == "user":
-            _label(pdf, "You", ACCENT)
+            _label(pdf, f"You, {when}" if when else "You", ACCENT)
             pdf.set_fill_color(*BOX)
             pdf.multi_cell(0, 5.6, _inline(content, glyphs), markdown=True, fill=True, padding=(2.5, 3), align="L", new_x="LMARGIN", new_y="NEXT")
         elif role == "assistant":
             model = m.get("model")
-            _label(pdf, f"DocuRAG, {model}" if model else "DocuRAG", MUTED)
+            _label(pdf, ", ".join(x for x in ("DocuRAG", model, when) if x), MUTED)
             _write_body(pdf, content, glyphs)
             if m.get("freeform"):
                 pdf.set_font("Plex", "I", 9)

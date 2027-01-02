@@ -418,6 +418,9 @@ def start_pull(model):
         raise ValueError(f"{name} is already installed.")
     hf = name.lower().startswith(("hf.co/", "huggingface.co/"))
     source = "Hugging Face" if hf else "Ollama's library"
+    blocked = network.why_blocked("huggingface.co" if hf else "registry.ollama.ai")
+    if blocked:
+        raise ValueError(f"Ollama would download it from {source}, but {blocked[0].lower()}{blocked[1:]}")
     network.record("request", "allowed", host="huggingface.co" if hf else "registry.ollama.ai",
                    purpose=f"Asked Ollama to download {name} from {source} (Ollama downloads it itself)",
                    detail={"model": name, "by": "Ollama"})
@@ -553,6 +556,9 @@ def resolve_link(url):
         return {"kind": "pull", "name": link["name"]}
     if not network.internet_allowed():
         raise ValueError("Internet access is off, so the link can't be looked up. Turn it on in Settings > Privacy.")
+    where = "huggingface.co" if link["kind"] in ("hf-repo", "hf-file") else link.get("host")
+    if where and network.why_blocked(where):
+        raise ValueError(f"The link can't be looked up: {network.why_blocked(where)}")
     memory = psutil.virtual_memory().total
     if link["kind"] in ("hf-repo", "hf-file"):
         try:
@@ -620,6 +626,10 @@ def start_link_download(url, name=None):
         raise ValueError("That link isn't a single .gguf file.")
     if not network.internet_allowed():
         raise ValueError("Internet access is off, so nothing can be downloaded. Turn it on in Settings > Privacy.")
+    from urllib.parse import urlparse
+    where = urlparse(fetch).hostname
+    if where and network.why_blocked(where):
+        raise ValueError(f"Nothing can be downloaded from {where}: {network.why_blocked(where)}")
     model = (name or suggest_name(filename)).strip().lower()
     if not NAME.match(model):
         raise ValueError("Use a name with lowercase letters, digits, dots, dashes, or underscores (and optionally :tag).")
@@ -683,6 +693,8 @@ def cloud_status(provider, model):
     var = KEY_VARS.get(provider)
     if not network.internet_allowed():
         usable, reason = False, "Internet access is off"
+    elif network.why_blocked(network.PROVIDER_HOSTS.get(provider, "")):
+        usable, reason = False, "Blocked by your Network rules"
     elif var and not os.environ.get(var):
         usable, reason = False, f"{var} isn't set"
     else:

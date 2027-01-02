@@ -27,3 +27,12 @@ export function scrollWithin(el: Element | null | undefined, block: Block = "nea
   else to = r.top < b.top ? top - 12 : top + r.height - box.clientHeight + 12;
   box.scrollTo({ top: Math.max(0, to), behavior: smooth ? "smooth" : "auto" });
 }
+
+// Whether the scrolling area around el is at (or near) its end, so following
+// new text doesn't fight a reader who has scrolled up to look at something.
+export function nearBottom(el: Element | null | undefined, slack = 80): boolean {
+  if (!el) return true;
+  const box = scroller(el);
+  if (!box) return true;
+  return box.scrollHeight - box.scrollTop - box.clientHeight <= slack;
+}

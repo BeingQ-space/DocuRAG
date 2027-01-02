@@ -3,11 +3,12 @@
 // Top right: the selected model. Hovering, focusing, or clicking it shows its
 // status; a local (Ollama) model can be put to sleep (unloaded, freeing its
 // memory) or woken up (loaded ahead of the next question), and kept awake longer.
+import { num } from "./locale";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { API_URL, PROVIDER_LABEL, useChat } from "./chat-context";
 import { Icon } from "./icons";
-import { useNetwork } from "./network";
+import { openNetwork, useNetwork } from "./network";
 import { announceSection } from "./ui-controls";
 
 type Health = "checking" | "online" | "no-index" | "offline";
@@ -43,7 +44,7 @@ const KEEPS: [Keep, string][] = [["default", "5 min"], ["30m", "30 min"], ["2h",
 
 // When a status arrived (for the countdown); only ever called from effects and handlers.
 const stamp = () => Date.now();
-const gb = (n?: number) => (n ? `${(n / 1e9).toFixed(1)} GB` : "");
+const gb = (n?: number) => (n ? `${num(n / 1e9, 1)} GB` : "");
 function countdown(s: number) {
   const m = Math.floor(s / 60);
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m}:${String(s % 60).padStart(2, "0")}`;
@@ -251,7 +252,7 @@ export function StatusBadge() {
                   {status.context ? (
                     <>
                       <dt className="text-muted-foreground">Context</dt>
-                      <dd className="text-right font-semibold tabular-nums">{status.context.toLocaleString()} tokens</dd>
+                      <dd className="text-right font-semibold tabular-nums">{num(status.context)} tokens</dd>
                     </>
                   ) : null}
                 </>
@@ -310,7 +311,7 @@ export function StatusBadge() {
                   Internet access is in Settings
                 </Link>
               ) : (
-                <Link href="/insights#section-ins-network" onClick={() => { setOpen(false); announceSection("ins-network"); }} className="font-semibold text-accent">
+                <Link href="/network#requests" onClick={() => { setOpen(false); openNetwork("requests"); }} className="font-semibold text-accent">
                   See what was sent
                 </Link>
               )}

@@ -24,12 +24,16 @@ export function stepLabel(s: ProgressStep, model: string): string {
       return done ? (d.route === "chat" ? "Small talk: no search needed" : "Reading done: it needs your files") : "Reading your question";
     case "reply":
       return done ? "Replied" : "Replying";
+    case "reroute":
+      return done ? "That reply stated facts, so searching your files instead" : "Checking the reply for facts it would need your files for";
     case "rewrite":
       return done ? `Folded in the conversation: "${String(d.query ?? "")}"` : "Folding in the conversation";
-    case "search":
+    case "search": {
+      const within = Number(d.within ?? 0); // this chat asks within chosen documents only
       return done
         ? `Found ${plural(Number(d.passages ?? 0), "passage")} in ${plural(Number(d.files ?? 0), "file")}`
-        : `Searching your files by meaning${d.hybrid ? " and keywords" : ""}${d.step ? `: "${String(d.query ?? "")}"` : ""}`;
+        : `Searching ${within ? plural(within, "chosen document") : "your files"} by meaning${d.hybrid ? " and keywords" : ""}${d.step ? `: "${String(d.query ?? "")}"` : ""}`;
+    }
     case "rerank":
       return done ? "Reranked them" : `Reranking ${plural(Number(d.candidates ?? 0), "passage")}`;
     case "decide":
@@ -53,9 +57,15 @@ export function applyStage(steps: ProgressStep[], e: { stage: string; state: str
   return next;
 }
 
-// Reads /ask/stream: reports each stage, and returns the answer (the /ask response).
+// Reads /ask/stream: reports each stage and each piece of the answer as it's
+// written, and returns the answer (the /ask response). onText gets one piece at
+// a time; reset means drop what was shown (it wasn't the answer after all).
 export class StreamError extends Error {}
-export async function readAnswerStream(res: Response, onStage: (e: { stage: string; state: string; [k: string]: unknown }) => void): Promise<Record<string, unknown>> {
+export async function readAnswerStream(
+  res: Response,
+  onStage: (e: { stage: string; state: string; [k: string]: unknown }) => void,
+  onText?: (piece: { text: string; reset: boolean }) => void
+): Promise<Record<string, unknown>> {
   const reader = res.body?.getReader();
   if (!reader) throw new StreamError("The answer didn't arrive. Try again.");
   const decoder = new TextDecoder();
@@ -72,6 +82,7 @@ export async function readAnswerStream(res: Response, onStage: (e: { stage: stri
       if (!line) continue;
       const event = JSON.parse(line.slice(6));
       if (event.type === "stage") onStage(event);
+      else if (event.type === "text") onText?.({ text: String(event.text ?? ""), reset: !!event.reset });
       else if (event.type === "result") return event.result;
       else if (event.type === "error") throw new StreamError(event.detail ?? "Answering failed.");
     }

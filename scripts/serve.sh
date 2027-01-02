@@ -45,5 +45,13 @@ if ! curl -sf http://127.0.0.1:8000/health >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "API ready. Open http://localhost:3000"
+# DocuRAG's API answers only requests carrying its access key (.docurag/api-key,
+# readable by your account only). The link hands it to your browser, which keeps it.
+key=$(tr -d '[:space:]' < .docurag/api-key)
+link="http://localhost:3000/#key=$key"
+echo "API ready. Open DocuRAG with this link once; your browser remembers the key after that:"
+echo "  $link"
+if [ "${DOCURAG_OPEN:-1}" = "1" ] && command -v open >/dev/null 2>&1; then
+  (sleep 4 && open "$link") &                  # macOS: open it for you (DOCURAG_OPEN=0 to skip)
+fi
 cd frontend && npm run start -- --port 3000

@@ -18,7 +18,7 @@ What DocuRAG caches, and clearing it: the downloaded embedding model, models
 loaded in memory, old evaluation runs, and folders a crashed sweep left behind.
 Your documents, the index, and chats are not caches and are never touched here.
 
-P.S. File contains 2 sections and 15 functions.
+P.S. File contains 2 sections and 16 functions.
 """
 
 
@@ -65,9 +65,9 @@ def _short(path: Path) -> str:
 
 # FUNCTION 3
 def _fastembed_root():
-    """fastembed's download folder (system temp folder, or FASTEMBED_CACHE_PATH)."""
+    """The folder DocuRAG downloads embedding and reranker models into (see rag.models_dir)."""
 
-    return Path(os.getenv("FASTEMBED_CACHE_PATH", Path(tempfile.gettempdir()) / "fastembed_cache"))
+    return rag.MODELS_PATH
 
 
 # FUNCTION 4
@@ -117,20 +117,32 @@ def _model_files(folder):
 
 
 # FUNCTION 7
-def _files_size(files):
-    """Bytes in a set of files."""
+def _inode(f):
+    """A file's identity on disk: two names for the same file (a hard link) share it."""
 
-    total = 0
+    try:
+        st = f.stat()
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+# FUNCTION 8
+def _files_size(files):
+    """Bytes in a set of files, counting a file with several names (hard links) once."""
+
+    total, seen = 0, set()
     for f in files:
-        try:
-            total += f.stat().st_size
-        except OSError:
-            pass
+        key = _inode(f)
+        if key is None or key in seen:
+            continue
+        seen.add(key)
+        total += f.stat().st_size
 
     return total
 
 
-# FUNCTION 8
+# FUNCTION 9
 def _orphan_blobs():
     """Files in the shared blobs store that no model uses, such as an unfinished download."""
 
@@ -139,12 +151,12 @@ def _orphan_blobs():
         return set()
     used = set()
     for d in _model_folders():
-        used |= _model_files(d)
+        used |= {_inode(f) for f in _model_files(d)}                  # by identity: hard links count as use
 
-    return {f.resolve() for f in store.rglob("*") if f.is_file()} - used
+    return {f.resolve() for f in store.rglob("*") if f.is_file() and _inode(f) not in used}
 
 
-# FUNCTION 9
+# FUNCTION 10
 def _delete_models(folders):
     """
     Deletes model folders and the files they link to, keeping any file that a
@@ -163,8 +175,13 @@ def _delete_models(folders):
     for d in _model_folders():
         if d not in folders:
             keep |= _model_files(d)
+    keep_ids = {_inode(f) for f in keep}
+    going_ids = {_inode(f) for f in going} - keep_ids
+    store = _fastembed_root() / "blobs"
+    if store.is_dir():                                                  # blobs a model holds by hard link, not by link
+        going |= {f.resolve() for f in store.rglob("*") if f.is_file() and _inode(f) in going_ids}
     allowed = [_fastembed_root().resolve()] + [d.parent.resolve() for d in folders]
-    doomed = {f for f in going - keep if any(f.is_relative_to(a) for a in allowed)}
+    doomed = {f for f in going if f not in keep and _inode(f) not in keep_ids and any(f.is_relative_to(a) for a in allowed)}
     freed = _files_size(doomed)
     for f in doomed:
         f.unlink(missing_ok=True)
@@ -174,7 +191,7 @@ def _delete_models(folders):
     return freed
 
 
-# FUNCTION 10
+# FUNCTION 11
 def _other_model_dirs():
     """
     Models in fastembed's folder that DocuRAG isn't using now: ones a comparison
@@ -190,11 +207,11 @@ def _other_model_dirs():
     return [d for d in _model_folders() if not any(_matches(d, m) for m in in_use)]
 
 
-# FUNCTION 11
+# FUNCTION 12
 def _embedding_dirs():
     """
-    This model's downloaded files: fastembed's cache (system temp folder, or
-    FASTEMBED_CACHE_PATH) and, for the torch backend, the Hugging Face cache.
+    This model's downloaded files: DocuRAG's model folder (rag.MODELS_PATH) and,
+    for the torch backend, the Hugging Face cache.
     Only folders for DocuRAG's embedding model; other models are left alone.
 
     Returns:
@@ -212,7 +229,7 @@ def _embedding_dirs():
     return found
 
 
-# FUNCTION 12
+# FUNCTION 13
 def _eval_runs():
     """Numbered evaluation, sweep, and comparison reports (the three latest ones are kept)."""
 
@@ -223,7 +240,7 @@ def _eval_runs():
             if p.is_file() and p.name not in KEEP_REPORTS and re.search(r"-\d{3}\.(md|json)$", p.name)]
 
 
-# FUNCTION 13
+# FUNCTION 14
 def _sweep_leftovers():
     """Temporary sweep indexes a crash left behind (a normal sweep deletes its own)."""
 
@@ -233,7 +250,7 @@ def _sweep_leftovers():
 
 ########################################################################
 # ___ SECTION 2: LISTING AND CLEARING ___
-# FUNCTION 14
+# FUNCTION 15
 def list_cache():
     """
     Every cache DocuRAG keeps, with its size and what clearing it means.
@@ -277,7 +294,7 @@ def list_cache():
     ]
 
 
-# FUNCTION 15
+# FUNCTION 16
 def clear_cache(keys):
     """
     Clears the named caches.

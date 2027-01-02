@@ -1,10 +1,14 @@
 "use client";
 
+import { duration, num } from "./locale";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { scrollWithin } from "./scroll";
 import { SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
-import { PROVIDER_LABEL, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
+import { PROVIDER_LABEL, scopeLabel, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
+import { CopyButton } from "./copy-button";
+import { traceCopy } from "./copy-text";
+import { PageViewer, type ViewTarget } from "./page-viewer";
 import { useTicker } from "./live-progress";
 import { stepLabel } from "./progress";
 import { fullLocation, shortLocation } from "./location";
@@ -171,7 +175,7 @@ type StepKind = "route" | "memory" | "search" | "answer" | "check" | "freeform" 
 type Step = { kind: StepKind; title: string; detail?: ReactNode; ms?: number | null; more?: ReactNode; warn?: boolean; live?: boolean /* happening now: the Trace builds while an answer is made */ };
 
 function formatMs(ms: number): string {
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+  return duration(ms);
 }
 
 function StepIcon({ kind }: { kind: StepKind }) {
@@ -253,6 +257,13 @@ function buildSteps(r: AskResult): Step[] {
   if (r.mode === "freeform") {
     steps.push({ kind: "freeform", title: "Freeform: no search", detail: "Answered from the model's own knowledge, not your files." });
   } else {
+    if (r.within) {
+      steps.push({
+        kind: "search",
+        title: `Asked within ${scopeLabel(r.within)}`,
+        detail: r.within.documents.join(", "),
+      });
+    }
     if (r.meta.route) {
       steps.push({
         kind: "route",
@@ -298,9 +309,12 @@ function buildSteps(r: AskResult): Step[] {
       });
     }
   }
+  for (const note of r.notes ?? []) {
+    steps.push({ kind: "limit", title: "Corrected along the way", detail: note, warn: true });
+  }
   const final = r.trace.find((s) => s.type === "final_answer");
   const tokens = r.meta.inputTokens !== null || r.meta.outputTokens !== null
-    ? `${(r.meta.inputTokens ?? 0).toLocaleString()} in, ${(r.meta.outputTokens ?? 0).toLocaleString()} out tokens`
+    ? `${num(r.meta.inputTokens ?? 0)} in, ${num(r.meta.outputTokens ?? 0)} out tokens`
     : null;
   steps.push({
     kind: "answer",
@@ -325,7 +339,7 @@ function buildSteps(r: AskResult): Step[] {
 }
 
 const STAGE_KIND: Record<string, StepKind> = {
-  wake: "wake", route: "route", reply: "answer", rewrite: "memory", search: "search", rerank: "search", decide: "route", write: "answer",
+  wake: "wake", route: "route", reply: "answer", reroute: "route", rewrite: "memory", search: "search", rerank: "search", decide: "route", write: "answer",
 };
 
 // The Trace while an answer is being made: each stage as it happens, the current one pulsing.
@@ -352,7 +366,7 @@ function LiveTrace() {
 }
 
 function TraceTab({ result }: { result: AskResult | null }) {
-  const { loading } = useChat();
+  const { loading, prefs } = useChat();
   if (loading) return <LiveTrace />;
   if (!result) return <Empty />;
   const mode = result.mode === "freeform" ? "Freeform" : result.mode === "agentic" ? "Agentic" : "Single-pass";
@@ -360,7 +374,10 @@ function TraceTab({ result }: { result: AskResult | null }) {
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span className="rounded-full bg-muted-foreground/10 px-2 py-0.5 font-semibold">{mode}</span>
-        <span className="tabular-nums">Total {formatMs(result.meta.latencyMs)}</span>
+        <span className="flex items-center gap-1">
+          <span className="tabular-nums">Total {formatMs(result.meta.latencyMs)}</span>
+          <CopyButton text={traceCopy(result, prefs)} label="Copy this Trace as Markdown" />
+        </span>
       </div>
       <Timeline steps={buildSteps(result)} />
     </div>
@@ -378,6 +395,7 @@ function CitationsTab({ result, highlight }: { result: AskResult | null; highlig
 }
 
 function CitationsList({ result, highlight }: { result: AskResult; highlight: { index: number; nonce: number } | null }) {
+  const [viewing, setViewing] = useState<ViewTarget | null>(null);
   const [citedOnly, setCitedOnly] = useState(false);
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const [open, setOpen] = useState<Set<number>>(() => new Set(highlight ? [highlight.index] : []));
@@ -506,7 +524,17 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
                           {p.found_by && `Found by ${p.found_by === "both" ? "keyword and meaning" : p.found_by === "keywords" ? "keyword" : "meaning"} search.`}
                         </p>
                       )}
-                      {isOpen && <p className="whitespace-pre-wrap px-2 pb-2.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">{p.text}</p>}
+                      {isOpen && <p className="whitespace-pre-wrap px-2 pb-1 pt-0.5 text-xs leading-relaxed text-muted-foreground">{p.text}</p>}
+                      {isOpen && (
+                        <button
+                          type="button"
+                          onClick={() => setViewing({ source: p.source, page: p.page, text: p.text, location: fullLocation(p) })}
+                          className="mx-2 mb-2.5 flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent"
+                        >
+                          <Icon name="eye" size={13} />
+                          {/\.(pdf|png|jpe?g|tiff?|webp|bmp)$/i.test(p.source) ? "View the page" : "View it in the file"}
+                        </button>
+                      )}
                     </li>
                   );
                 })}
@@ -515,6 +543,7 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
           </section>
         );
       })}
+      {viewing && <PageViewer target={viewing} onClose={() => setViewing(null)} />}
     </div>
   );
 }
@@ -541,7 +570,7 @@ function BackendTab({ result }: { result: AskResult | null }) {
   const tokens =
     m.inputTokens === null && m.outputTokens === null
       ? "not reported"
-      : `${(m.inputTokens ?? 0).toLocaleString()} / ${(m.outputTokens ?? 0).toLocaleString()}`;
+      : `${num(m.inputTokens ?? 0)} / ${num(m.outputTokens ?? 0)}`;
   const rows: [string, string][] = [
     ["Provider", PROVIDER_LABEL[m.provider] ?? m.provider],
     ["Model requested", m.model],
@@ -569,7 +598,7 @@ function BackendTab({ result }: { result: AskResult | null }) {
     ["Searches", String(searches)],
     ["Passages retrieved", String(result.passages.length)],
     ["Passages cited", String(result.cited.length)],
-    ["Round trip", `${(m.latencyMs / 1000).toFixed(1)}s`],
+    ["Round trip", duration(m.latencyMs)],
   ];
   return (
     <div className="flex flex-col gap-2 text-sm">

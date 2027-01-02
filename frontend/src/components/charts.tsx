@@ -1,3 +1,5 @@
+import { num } from "./locale";
+
 // Small SVG charts for Insights. No chart library: each draws from plain numbers,
 // describes itself for screen readers, and has a legend with the real values.
 
@@ -26,7 +28,7 @@ function Legend({ parts }: { parts: Part[] }) {
             {p.label}
           </span>
           <span className="ml-auto pl-2 tabular-nums text-muted-foreground">
-            {p.value.toLocaleString()} ({pct(p.value, total)})
+            {num(p.value)} ({pct(p.value, total)})
           </span>
         </li>
       ))}
@@ -65,7 +67,7 @@ export function Donut({ label, parts, center }: { label: string; parts: Part[]; 
             return el;
           })}
         <text x="48" y="52" textAnchor="middle" className="fill-current text-[13px] font-bold">
-          {center ?? total.toLocaleString()}
+          {center ?? num(total)}
         </text>
       </svg>
       <Legend parts={parts} />
@@ -74,7 +76,7 @@ export function Donut({ label, parts, center }: { label: string; parts: Part[]; 
 }
 
 // Labeled horizontal bars, longest first.
-export function BarList({ label, items, format = (v) => v.toLocaleString() }: { label: string; items: Part[]; format?: (v: number) => string }) {
+export function BarList({ label, items, format = (v) => num(v) }: { label: string; items: Part[]; format?: (v: number) => string }) {
   const max = Math.max(1, ...items.map((i) => i.value));
   return (
     <ul className="flex flex-col gap-2 text-xs" aria-label={label}>
@@ -157,7 +159,7 @@ export function SplitBar({ label, parts }: { label: string; parts: Part[] }) {
         {parts.map((p, i) => (
           <span key={p.label} className="flex items-center gap-1.5">
             <span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: PALETTE[i % PALETTE.length] }} />
-            {p.label} <span className="tabular-nums text-muted-foreground">{p.value.toLocaleString()} ({pct(p.value, total)})</span>
+            {p.label} <span className="tabular-nums text-muted-foreground">{num(p.value)} ({pct(p.value, total)})</span>
           </span>
         ))}
       </div>

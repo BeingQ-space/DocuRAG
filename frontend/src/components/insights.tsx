@@ -1,5 +1,6 @@
 "use client";
 
+import { locale, num } from "./locale";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Panel } from "./ui-controls";
 import { BarList, Columns, Donut, SplitBar, Sparkline } from "./charts";
@@ -7,7 +8,7 @@ import { fetchDocuments, type DocFile } from "./documents-api";
 import { useNow } from "./time-ago";
 import { API_URL, PROVIDER_LABEL, useChat, type Conversation, type Turn, type Version } from "./chat-context";
 import { Icon } from "./icons";
-import { NetworkCard } from "./network";
+import { NetworkSummary } from "./network";
 
 // ---------- shapes returned by GET /stats ----------
 
@@ -91,7 +92,7 @@ export function formatBytes(n: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   const v = n / 1024 ** i;
-  return `${i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+  return `${i === 0 || v >= 10 ? num(v, 0) : num(v, 1)} ${units[i]}`;
 }
 
 export function formatDuration(seconds: number): string {
@@ -408,9 +409,9 @@ function IndexCard({ i }: { i?: IndexStats | Failed }) {
         <>
           <Tiles
             items={[
-              ["Chunks", i.chunks.toLocaleString()],
-              ["Files indexed", i.files_indexed.toLocaleString()],
-              ["Files in folder", i.pdfs_in_folder.toLocaleString()],
+              ["Chunks", num(i.chunks)],
+              ["Files indexed", num(i.files_indexed)],
+              ["Files in folder", num(i.pdfs_in_folder)],
               ["Index size", formatBytes(i.index_bytes)],
             ]}
           />
@@ -464,10 +465,10 @@ function UsageCard({ u, filtered }: { u: Usage; filtered: boolean }) {
     <Panel id="ins-usage" title="Your usage" icon="chart" subtitle={filtered ? "Filtered: the chats and answers that match" : "From the chats saved in this browser, every version included"}>
       <Tiles
         items={[
-          ["Chats", u.chats.toLocaleString()],
-          ["Questions", u.questions.toLocaleString()],
-          ["Answers", u.answers.toLocaleString()],
-          ["Tokens", (u.inputTokens + u.outputTokens).toLocaleString()],
+          ["Chats", num(u.chats)],
+          ["Questions", num(u.questions)],
+          ["Answers", num(u.answers)],
+          ["Tokens", num(u.inputTokens + u.outputTokens)],
         ]}
       />
       {u.models.length === 0 ? (
@@ -493,9 +494,9 @@ function UsageCard({ u, filtered }: { u: Usage; filtered: boolean }) {
                   </td>
                   <td className="py-2 text-right tabular-nums">{m.answers}</td>
                   <td className="py-2 text-right tabular-nums">
-                    {m.inputTokens.toLocaleString()} / {m.outputTokens.toLocaleString()}
+                    {num(m.inputTokens)} / {num(m.outputTokens)}
                   </td>
-                  <td className="py-2 text-right tabular-nums">{m.avgSeconds.toFixed(1)}s</td>
+                  <td className="py-2 text-right tabular-nums">{num(m.avgSeconds, 1)} s</td>
                   <td className="py-2 text-right tabular-nums">{m.coldLoads}</td>
                 </tr>
               ))}
@@ -522,7 +523,7 @@ function ModelChartCard({ u, filtered }: { u: Usage; filtered: boolean }) {
       ) : (
         <>
           <Donut label="Answers per model" parts={u.models.map((m) => ({ label: m.model, value: m.answers }))} />
-          <BarList label="Average time per answer" items={u.models.map((m) => ({ label: m.model, value: m.avgSeconds }))} format={(v) => `${v.toFixed(1)} s`} />
+          <BarList label="Average time per answer" items={u.models.map((m) => ({ label: m.model, value: m.avgSeconds }))} format={(v) => `${num(v, 1)} s`} />
         </>
       )}
     </Panel>
@@ -547,8 +548,8 @@ function HealthCard({ a, filtered }: { a: AnswerStats; filtered: boolean }) {
           />
           <Tiles
             items={[
-              ["Cited sentences checked", checked.toLocaleString()],
-              ["Answers with uncited statements", a.uncitedAnswers.toLocaleString()],
+              ["Cited sentences checked", num(checked)],
+              ["Answers with uncited statements", num(a.uncitedAnswers)],
             ]}
           />
         </>
@@ -619,8 +620,8 @@ function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }
           />
           <Tiles
             items={[
-              ["Password-protected", all.filter((d) => d.password_protected).length.toLocaleString()],
-              ["Need attention", all.filter((d) => d.status !== "indexed").length.toLocaleString()],
+              ["Password-protected", num(all.filter((d) => d.password_protected).length)],
+              ["Need attention", num(all.filter((d) => d.status !== "indexed").length)],
             ]}
           />
         </>
@@ -649,7 +650,7 @@ function ActivityCard({ a, show, filtered }: { a: AnswerStats; show: boolean; fi
       next.setDate(day.getDate() + 1);
       days.push({
         label: String(day.getDate()),
-        title: day.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }),
+        title: day.toLocaleDateString(locale(), { weekday: "short", month: "short", day: "numeric" }),
         value: a.askedAt.filter((t) => t >= day.getTime() && t < next.getTime()).length,
       });
     }
@@ -736,6 +737,109 @@ function CardsMenu({ hidden, setHidden }: { hidden: string[]; setHidden: (v: str
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+const GAP = 24; // px between cards (gap-6)
+
+// Cards in two columns, each placed in whichever column is shorter so far,
+// using their measured heights. They're placed again when the set of cards
+// changes (the Cards menu), when data changes their heights, or when the width
+// changes, but never because a card was collapsed or expanded: nothing moves
+// out from under the pointer. Narrow screens get one column in order.
+function BalancedColumns({ cards }: { cards: { id: string; node: ReactNode }[] }) {
+  const { prefs } = useChat();
+  const heights = useRef(new Map<string, number>());
+  const elements = useRef(new Map<Element, string>());
+  const observer = useRef<ResizeObserver | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const collapsed = prefs.collapsedSections.join("|");
+  const collapsedRef = useRef(collapsed); // the collapse state the latest layout saw
+  const latestCollapsed = useRef(collapsed);
+  const order = useRef<string[]>([]);
+  const [assign, setAssign] = useState<Record<string, number>>({});
+  const [wide, setWide] = useState(false);
+
+  useEffect(() => {
+    latestCollapsed.current = collapsed;
+    order.current = cards.map((c) => c.id);
+  });
+
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1024px)");
+    const update = () => setWide(query.matches);
+    const first = setTimeout(update, 0);
+    query.addEventListener("change", update);
+    return () => {
+      clearTimeout(first);
+      query.removeEventListener("change", update);
+    };
+  }, []);
+
+  useEffect(() => {
+    const place = () => {
+      const totals = [0, 0];
+      const next: Record<string, number> = {};
+      for (const id of order.current) {
+        const col = totals[0] <= totals[1] ? 0 : 1;
+        next[id] = col;
+        totals[col] += (heights.current.get(id) ?? 0) + GAP;
+      }
+      setAssign((prev) => (order.current.every((id) => prev[id] === next[id]) && Object.keys(prev).length === order.current.length ? prev : next));
+    };
+    observer.current = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const id = elements.current.get(entry.target);
+        if (id) heights.current.set(id, entry.contentRect.height);
+      }
+      if (latestCollapsed.current !== collapsedRef.current) {
+        collapsedRef.current = latestCollapsed.current; // a card was collapsed or expanded: keep the layout
+        return;
+      }
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(place, 120);
+    });
+    for (const el of elements.current.keys()) observer.current.observe(el);
+    const first = setTimeout(place, 0);
+    return () => {
+      clearTimeout(first);
+      if (timer.current) clearTimeout(timer.current);
+      observer.current?.disconnect();
+    };
+  }, [cards.map((c) => c.id).join("|"), wide]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const track = (id: string) => (el: HTMLDivElement | null) => {
+    if (!el) return;
+    for (const [known, knownId] of elements.current) if (knownId === id && known !== el) elements.current.delete(known);
+    if (!elements.current.has(el)) {
+      elements.current.set(el, id);
+      observer.current?.observe(el);
+    }
+  };
+
+  if (!wide) {
+    return (
+      <div className="flex flex-col gap-6">
+        {cards.map((c) => (
+          <div key={c.id}>{c.node}</div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-2 items-start gap-6">
+      {[0, 1].map((col) => (
+        <div key={col} className="flex flex-col gap-6">
+          {cards
+            .filter((c, i) => (assign[c.id] ?? i % 2) === col)
+            .map((c) => (
+              <div key={c.id} ref={track(c.id)} data-card={c.id}>
+                {c.node}
+              </div>
+            ))}
+        </div>
+      ))}
     </div>
   );
 }
@@ -834,27 +938,23 @@ export function Insights() {
             )}
           </div>
           <p className="text-[11px] text-muted-foreground">
-            {filtered ? `Showing ${usage.answers.toLocaleString()} of ${everything.answers.toLocaleString()} answers. ` : ""}Filters apply to the cards built from your chats: Your usage, Model usage, Answer health, Modes, and Activity over time.
+            {filtered ? `Showing ${num(usage.answers)} of ${num(everything.answers)} answers. ` : ""}Filters apply to the cards built from your chats: Your usage, Model usage, Answer health, Modes, and Activity over time.
           </p>
         </div>
-        {/* Two independent columns: each card keeps its natural height and collapses
-            fully, and cards never jump between columns when others collapse. */}
-        <div className="grid items-start gap-6 lg:grid-cols-2">
-          <div className="flex flex-col gap-6">
-            {visible("ins-system") && <SystemCard s={stats?.system} history={history} details={prefs.showSystemDetails} />}
-            {visible("ins-index") && <IndexCard i={stats?.index} />}
-            {visible("ins-usage") && <UsageCard u={usage} filtered={filtered} />}
-            {visible("ins-health") && <HealthCard a={answers} filtered={filtered} />}
-            {visible("ins-activity") && <ActivityCard a={answers} show={prefs.showActivity} filtered={filtered} />}
-          </div>
-          <div className="flex flex-col gap-6">
-            {visible("ins-network") && <NetworkCard />}
-            {visible("ins-accel") && <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} />}
-            {visible("ins-library") && <LibraryCard docs={docs} names={prefs.showDocNames} />}
-            {visible("ins-models") && <ModelChartCard u={usage} filtered={filtered} />}
-            {visible("ins-modes") && <ModesCard a={answers} filtered={filtered} />}
-          </div>
-        </div>
+        <BalancedColumns
+          cards={[
+            { id: "ins-system", node: <SystemCard s={stats?.system} history={history} details={prefs.showSystemDetails} /> },
+            { id: "ins-network", node: <NetworkSummary /> },
+            { id: "ins-index", node: <IndexCard i={stats?.index} /> },
+            { id: "ins-accel", node: <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} /> },
+            { id: "ins-usage", node: <UsageCard u={usage} filtered={filtered} /> },
+            { id: "ins-library", node: <LibraryCard docs={docs} names={prefs.showDocNames} /> },
+            { id: "ins-health", node: <HealthCard a={answers} filtered={filtered} /> },
+            { id: "ins-models", node: <ModelChartCard u={usage} filtered={filtered} /> },
+            { id: "ins-activity", node: <ActivityCard a={answers} show={prefs.showActivity} filtered={filtered} /> },
+            { id: "ins-modes", node: <ModesCard a={answers} filtered={filtered} /> },
+          ].filter((c) => visible(c.id))}
+        />
       </div>
     </main>
   );

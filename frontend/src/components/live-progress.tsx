@@ -2,12 +2,13 @@
 
 // The answer being made, step by step, in place of a generic "Thinking...":
 // the current step with its elapsed time, and the steps already done.
+import { duration, num } from "./locale";
 import { useEffect, useState } from "react";
 import { useChat } from "./chat-context";
 import { Icon } from "./icons";
 import { stepLabel } from "./progress";
 
-const fmt = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+const fmt = duration;
 
 // performance.now(), refreshed while something is running (set in an effect, never during render).
 export function useTicker(active: boolean, every = 200) {
@@ -49,7 +50,7 @@ export function LiveProgress() {
         <p role="status" aria-live="polite" className="min-w-0 text-sm font-semibold">
           {label}
         </p>
-        {elapsed !== null && <span aria-hidden="true" className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{elapsed.toFixed(1)}&nbsp;s</span>}
+        {elapsed !== null && <span aria-hidden="true" className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{num(elapsed, 1)}&nbsp;s</span>}
       </div>
       {done.length > 0 && (
         <ol aria-label="Done so far" className="flex flex-wrap gap-1.5 pl-5">

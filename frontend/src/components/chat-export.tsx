@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { Icon } from "./icons";
 import { Tooltip } from "./ui-controls";
-import { API_URL, useChat } from "./chat-context";
+import { API_URL, useChat, type Settings } from "./chat-context";
 import { buildTranscript, type TranscriptFormat } from "./transcript";
+import { copyWhen } from "./dates";
 
 const ACTIONS: { label: string; format: TranscriptFormat; kind: "copy" | "download" }[] = [
   { label: "Copy as Markdown", format: "markdown", kind: "copy" },
@@ -14,12 +15,15 @@ const ACTIONS: { label: string; format: TranscriptFormat; kind: "copy" | "downlo
 ];
 
 // The visible conversation as the PDF export expects it.
-function pdfMessages(messages: ReturnType<typeof useChat>["messages"]) {
-  return messages.map((m) =>
-    m.role === "assistant"
-      ? { role: "assistant", content: m.content, citations: m.citations, model: m.meta.reportedModel ?? m.meta.model, freeform: !!m.meta.freeform }
-      : { role: m.role, content: m.content }
-  );
+// Times are written here, in the browser, as Settings > Date & time says, and
+// sent only when "Times in copies and exports" is on; the server adds none itself.
+function pdfMessages(messages: ReturnType<typeof useChat>["messages"], prefs: Settings) {
+  return messages.map((m) => {
+    const when = "at" in m ? copyWhen(m.at, prefs) : null;
+    return m.role === "assistant"
+      ? { role: "assistant", content: m.content, citations: m.citations, model: m.meta.reportedModel ?? m.meta.model, freeform: !!m.meta.freeform, when }
+      : { role: m.role, content: m.content, when };
+  });
 }
 
 // Copies or downloads the whole visible conversation, from either view.
@@ -38,7 +42,7 @@ export function transcriptFileName(title: string, extension: string): string {
 }
 
 export function ChatExport() {
-  const { messages, activeTitle } = useChat();
+  const { messages, activeTitle, prefs } = useChat();
   const [open, setOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -54,7 +58,7 @@ export function ChatExport() {
       const res = await fetch(`${API_URL}/export/pdf`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: activeTitle, messages: pdfMessages(messages) }),
+        body: JSON.stringify({ title: activeTitle, messages: pdfMessages(messages, prefs), exported: copyWhen(Date.now(), prefs) }),
       });
       if (!res.ok) throw new Error(String(res.status));
       const url = URL.createObjectURL(await res.blob());
@@ -71,7 +75,7 @@ export function ChatExport() {
 
   async function run(format: TranscriptFormat, kind: "copy" | "download") {
     setOpen(false);
-    const transcript = buildTranscript(activeTitle, messages, format);
+    const transcript = buildTranscript(activeTitle, messages, format, prefs);
     if (kind === "copy") {
       try {
         await navigator.clipboard.writeText(transcript);

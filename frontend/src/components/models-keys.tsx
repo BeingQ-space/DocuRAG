@@ -3,8 +3,10 @@
 // Settings > Models & keys, in three blocks: defaults for new chats, the local
 // models installed in Ollama (wake, sleep, remove, add from a file), and cloud
 // API keys kept in the macOS Keychain (add, show, copy, check, replace, remove).
+import { num } from "./locale";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { API_URL, PROVIDER_LABEL, useChat } from "./chat-context";
+import { accessKey, KEY_HEADER } from "./access";
 import { Icon } from "./icons";
 import { useNetwork } from "./network";
 import { announceSection, Segmented, SwitchRow } from "./ui-controls";
@@ -28,7 +30,7 @@ const FIT: Record<Suggestion["fit"], [string, string, string]> = {
 };
 
 // Sizes: GB for models, MB below 1 GB (so a small file never reads "0.0 GB").
-const gb = (n: number | null | undefined) => (!n ? "" : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+const gb = (n: number | null | undefined) => (!n ? "" : n >= 1e9 ? `${num(n / 1e9, 1)} GB` : `${num(Math.max(1, Math.round(n / 1e6)))} MB`);
 const REVEAL_SECONDS = 30;
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -248,6 +250,7 @@ function LocalModels() {
     const req = new XMLHttpRequest();
     xhr.current = req;
     req.open("POST", `${API_URL}/models/ollama/upload?${new URLSearchParams({ filename: file.name, ...(name.trim() ? { name: name.trim() } : {}) })}`);
+    if (accessKey()) req.setRequestHeader(KEY_HEADER, accessKey()); // the API needs DocuRAG's access key
     req.setRequestHeader("Content-Type", "application/octet-stream");
     req.upload.onprogress = (e) => e.lengthComputable && setSent(e.loaded / e.total);
     req.onload = () => {
@@ -527,7 +530,7 @@ function LocalModels() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold">{file.name}</p>
-                    <p className="text-xs text-muted-foreground">{gb(file.size) || `${file.size.toLocaleString()} bytes`}</p>
+                    <p className="text-xs text-muted-foreground">{gb(file.size) || `${num(file.size)} bytes`}</p>
                   </div>
                   {sent === null && (
                     <button
