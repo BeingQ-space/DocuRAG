@@ -2,19 +2,7 @@
 
 import { num } from "./locale";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import {
-  DOCUMENT_ACCEPT,
-  protectDocument,
-  protectedCopy,
-  deleteDocument,
-  unlockDocument,
-  fetchDocuments,
-  indexNow,
-  uploadPdfs,
-  type DocFile,
-  type DocStatus,
-  type UploadResult,
-} from "./documents-api";
+import { checkDocuments, deleteDocument, describeConflict, DOCUMENT_ACCEPT, fetchDocuments, indexNow, protectDocument, protectedCopy, unlockDocument, uploadPdfs, type Conflict, type ConflictChoice, type DocFile, type DocStatus, type UploadResult } from "./documents-api";
 import { Collections } from "./collections";
 import { useChat } from "./chat-context";
 import { Panel, Popover, Segmented, useDisarm } from "./ui-controls";
@@ -255,7 +243,38 @@ export function Documents() {
     }
   }
 
-  function upload(list: File[]) {
+  // Files already in the library wait here for a choice before anything is sent.
+  const [asking, setAsking] = useState<{ files: File[]; conflicts: Map<string, Conflict>; choices: Record<string, ConflictChoice> } | null>(null);
+
+  async function upload(list: File[]) {
+    if (list.length === 0) return;
+    let conflicts = new Map<string, Conflict>();
+    try {
+      conflicts = await checkDocuments(list);
+    } catch {
+      // can't check: upload as before (a file of the same name is replaced)
+    }
+    if (conflicts.size > 0) {
+      setAsking({ files: list, conflicts, choices: {} });
+      return;
+    }
+    send(list);
+  }
+
+  // After the choices: skipped files stay out, copies get their free name.
+  function finishAsking() {
+    if (!asking) return;
+    const list = asking.files
+      .filter((f) => !asking.conflicts.has(f.name) || (asking.choices[f.name] ?? "skip") !== "skip")
+      .map((f) => {
+        const c = asking.conflicts.get(f.name);
+        return c && asking.choices[f.name] === "copy" && c.exists ? new File([f], c.copyName, { type: f.type }) : f;
+      });
+    setAsking(null);
+    send(list);
+  }
+
+  function send(list: File[]) {
     if (list.length === 0) return;
     setResults(null);
     const strip = prefs.stripMetadata;
@@ -374,11 +393,55 @@ export function Documents() {
           </div>
         </Panel>
 
-        {(busy || error || results || notice) && (
+        {(busy || error || results || notice || asking) && (
           <div aria-live="polite" className="glass animate-fade-up rounded-2xl p-4 text-sm motion-reduce:animate-none">
             {busy && <p className="animate-pulse text-muted-foreground motion-reduce:animate-none">{busy}</p>}
             {!busy && notice && <p className="text-accent">{notice}</p>}
             {error && <p className="text-red-500">{error}</p>}
+            {asking && (
+              <div role="dialog" aria-label="Files already in your library" className="flex flex-col gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
+                <p className="font-semibold">
+                  {asking.conflicts.size === 1 ? "A file is" : `${asking.conflicts.size} files are`} already in your library. What should happen?
+                </p>
+                {[...asking.conflicts.entries()].map(([name, c]) => {
+                  const options: [ConflictChoice, string][] = [
+                    ...(c.exists ? ([["replace", "Replace"]] as [ConflictChoice, string][]) : []),
+                    ["copy", c.exists ? `Keep both (as ${c.copyName})` : "Add anyway"],
+                    ["skip", "Skip"],
+                  ];
+                  const picked = asking.choices[name] ?? "skip";
+                  return (
+                    <div key={name} className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="mr-1">
+                        <span className="font-semibold">{name}</span> {describeConflict(c)}.
+                      </span>
+                      <span role="radiogroup" aria-label={`What to do with ${name}`} className="flex flex-wrap gap-1">
+                        {options.map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={picked === value}
+                            onClick={() => setAsking({ ...asking, choices: { ...asking.choices, [name]: value } })}
+                            className={`rounded-md px-2 py-1 font-semibold ${picked === value ? "bg-accent text-on-accent" : "border border-muted-foreground/30 hover:bg-muted-foreground/10"}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                  );
+                })}
+                <div className="flex gap-2 pt-1">
+                  <button type="button" onClick={finishAsking} className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent">
+                    Continue
+                  </button>
+                  <button type="button" onClick={() => setAsking(null)} className="rounded-lg px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             {!busy && results && (
               <ul className="flex flex-col gap-1">
                 {results.map((r) => (

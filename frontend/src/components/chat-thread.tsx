@@ -1,5 +1,6 @@
 "use client";
 
+import type React from "react";
 import { duration, num } from "./locale";
 import {
   Fragment,
@@ -26,7 +27,7 @@ import {
 } from "./chat-context";
 import type { CitationCheck } from "./citation-check";
 import { CopyButton, ICON_BUTTON } from "./copy-button";
-import { DOCUMENT_ACCEPT, uploadPdfs } from "./documents-api";
+import { checkDocuments, describeConflict, DOCUMENT_ACCEPT, uploadPdfs, type Conflict, type ConflictChoice } from "./documents-api";
 import { TimeAgo } from "./time-ago";
 import type { WhenPrefs } from "./dates";
 import { answerCopy, questionCopy } from "./copy-text";
@@ -58,6 +59,7 @@ import { Collapsible } from "./ui-controls";
 import { LiveProgress } from "./live-progress";
 import { ScopePicker } from "./collections";
 import { FileChips } from "./file-chips";
+import { canSpeak, speak, stopSpeaking, useSpeech } from "./speech";
 import { Icon } from "./icons";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
@@ -86,6 +88,38 @@ function tokenCount(meta: AnswerMeta): number | null {
 }
 
 // Which model answered (as the provider reported it), tokens, load time, speed.
+// Read aloud: speaks the answer with an on-device voice. While it speaks, the
+// button becomes Stop and shows how far along it is.
+function ReadAloudButton({ id, text }: { id: string; text: string }) {
+  const { prefs } = useChat();
+  const speech = useSpeech();
+  if (!canSpeak()) return null;
+  const mine = speech.id === id;
+  return (
+    <button
+      type="button"
+      aria-pressed={mine}
+      aria-label={mine ? "Stop reading aloud" : "Read aloud"}
+      title={mine ? `Stop reading (part ${speech.part + 1} of ${speech.parts})` : "Read aloud"}
+      onClick={() => (mine ? stopSpeaking() : speak(id, text, { voice: prefs.speechVoice, rate: prefs.speechRate }))}
+      className={`${ICON_BUTTON} ${mine ? "text-accent" : ""}`}
+    >
+      {mine ? (
+        <span className="flex items-center gap-1">
+          <span aria-hidden="true" className="flex h-3 items-end gap-[2px]">
+            {[0, 1, 2].map((b) => (
+              <span key={b} className="w-[2px] animate-pulse rounded-full bg-current motion-reduce:animate-none" style={{ height: `${6 + ((b * 5 + speech.part * 3) % 7)}px`, animationDelay: `${b * 150}ms` }} />
+            ))}
+          </span>
+          <Icon name="stop" size={11} />
+        </span>
+      ) : (
+        <Icon name="speaker" size={14} />
+      )}
+    </button>
+  );
+}
+
 function AnswerFooter({
   meta,
   copyText,
@@ -95,10 +129,16 @@ function AnswerFooter({
   details,
   times,
   when,
+  speechId,
+  speechText,
+  onTrace,
 }: {
   meta: AnswerMeta;
   copyText: string;
   at?: number;
+  speechId: string; // this answer, for read aloud
+  speechText: string;
+  onTrace: () => void; // show this answer's Trace
   onRetry: () => void;
   retryDisabled: boolean;
   details: boolean; // Settings > Appearance > Answer details: tokens and timing
@@ -130,6 +170,10 @@ function AnswerFooter({
       <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
         {times && <TimeAgo at={at} prefs={when} className="mr-1" />}
         <CopyButton text={copyText} label="Copy answer" />
+        <ReadAloudButton id={speechId} text={speechText} />
+        <button type="button" onClick={onTrace} aria-label="Show this answer's trace" title="Show this answer's trace" className={ICON_BUTTON}>
+          <Icon name="activity" size={14} />
+        </button>
         <RetryButton onClick={onRetry} disabled={retryDisabled} />
       </span>
     </div>
@@ -262,7 +306,11 @@ function UnknownCitations({ indexes }: { indexes: number[] }) {
 
 type Editing = { chatId: string; turnId: string; text: string };
 
-type Staged = { file: File; error?: string }; // a file attached in the composer, not added yet
+// A file attached in the composer, not added yet. If it's already in the library,
+// `conflict` says how, and `choice` is what the person picked.
+type Staged = { file: File; error?: string; conflict?: Conflict; choice?: ConflictChoice };
+const uploadName = (s: Staged) => (s.choice === "copy" && s.conflict?.exists ? s.conflict.copyName : s.file.name);
+const existingName = (s: Staged) => (s.conflict?.identical ? s.file.name : (s.conflict?.identicalTo[0] ?? s.file.name));
 const READABLE = /\.(pdf|png|jpe?g|tiff?|webp|bmp|txt|md|markdown|html?|docx)$/i; // what the library accepts
 
 function formatSize(bytes: number): string {
@@ -281,6 +329,9 @@ export function ChatThread() {
     freeform,
     prefs,
     inspectCitation,
+    inspectAnswer,
+    inspected,
+    clearInspect,
     renderMarkdown,
     focus,
     send,
@@ -289,6 +340,7 @@ export function ChatThread() {
     retry,
     switchVersion,
     pendingFiles,
+    pendingFileStatus,
     addPendingFiles,
     removePendingFile,
   } = useChat();
@@ -340,6 +392,28 @@ export function ChatThread() {
     scrollWithin(el, "center");
   }, [focus]);
 
+  // Click a question or an answer to see its Trace. Clicks on links, buttons, and
+  // citations do their own thing, and selecting text doesn't count as a click.
+  // Clicking the one already shown, or empty space in the chat, goes back to the latest answer.
+  function openTrace(e: React.MouseEvent, versionId: string) {
+    const target = e.target as Element;
+    if (target.closest("a, button, input, textarea, select, summary, label, [role=button]")) return;
+    if (window.getSelection()?.toString().trim()) return;
+    e.stopPropagation();
+    if (inspected?.versionId === versionId) clearInspect();
+    else inspectAnswer(versionId);
+  }
+  function backToLatest(e: React.MouseEvent) {
+    if (!inspected) return;
+    const target = e.target as Element;
+    if (target.closest('[id^="q-"], [id^="a-"], a, button, input, textarea, select, summary, label, [role=button], [role=dialog]')) return;
+    if (window.getSelection()?.toString().trim()) return;
+    clearInspect();
+  }
+  // The answer whose details the Activity panel shows (after a click), marked by a line at its side.
+  const shownInRail = (versionId: string) =>
+    inspected?.versionId === versionId ? "shadow-[inset_3px_0_0_0_var(--color-accent)] pl-3" : "";
+
   const glow = (role: "question" | "answer", versionId: string) =>
     focus?.versionId === versionId && focus.role === role ? "ring-2 ring-accent/60" : "ring-0 ring-transparent";
 
@@ -360,29 +434,39 @@ export function ChatThread() {
   // if Settings says so), then ask. Files that can't be added stay attached, with
   // the reason, and the question waits.
   async function addStaged(text: string) {
+    if (undecided.length) {
+      setUploadNote(`Choose what to do with ${undecided.length === 1 ? "the file" : "the files"} already in your library first.`);
+      return;
+    }
     const list = staged;
+    const reuse = list.filter((s) => s.choice === "existing"); // already there: nothing to send
+    const send_ = list.filter((s) => s.choice !== "existing");
     const strip = prefs.stripMetadata;
     setAdding(true);
-    setUploadNote(`${strip ? "Removing metadata, then adding" : "Adding"} ${list.length} file${list.length === 1 ? "" : "s"} to your library...`);
+    setUploadNote(send_.length ? `${strip ? "Removing metadata, then adding" : "Adding"} ${send_.length} file${send_.length === 1 ? "" : "s"} to your library...` : null);
     try {
-      const { results } = await uploadPdfs(list.map((s) => s.file), { stripMetadata: strip });
+      const upload = send_.map((s) => (uploadName(s) === s.file.name ? s.file : new File([s.file], uploadName(s), { type: s.file.type })));
+      const results = upload.length ? (await uploadPdfs(upload, { stripMetadata: strip })).results : [];
+      const reused = reuse.map(existingName);
+      for (const name of reused) results.push({ name, status: "indexed", existing: "same" });
       const indexed = results.filter((r) => r.status === "indexed").map((r) => r.name);
       const failed = results.filter((r) => r.status !== "indexed");
       const removed = results.filter((r) => r.metadata).map((r) => `${r.name}: ${r.metadata!.summary}`);
+      const status = Object.fromEntries(results.filter((r) => r.existing).map((r) => [r.name, r.existing!]));
       if (failed.length > 0) {
-        setStaged(list.filter((s) => failed.some((f) => f.name === s.file.name)).map((s) => ({ ...s, error: failed.find((f) => f.name === s.file.name)?.reason ?? "couldn't be added" })));
-        if (indexed.length) addPendingFiles(indexed);
+        setStaged(list.filter((s) => failed.some((f) => f.name === uploadName(s))).map((s) => ({ ...s, error: failed.find((f) => f.name === uploadName(s))?.reason ?? "couldn't be added" })));
+        if (indexed.length) addPendingFiles(indexed, status);
         setUploadNote([...removed, `${failed.length === 1 ? "A file" : `${failed.length} files`} couldn't be added, so nothing was asked yet. Remove it or fix it, then send again.`].join(" "));
         return;
       }
       setStaged([]);
       setUploadNote(removed.length ? removed.join(" ") : null);
       if (!text) {
-        addPendingFiles(indexed); // added with no question: they wait for the next one
+        addPendingFiles(indexed, status); // added with no question: they wait for the next one
         return;
       }
       const all = [...new Set([...pendingFiles, ...indexed])];
-      void send(text, { files: indexed, ...(onlyThese && !freeform ? { scope: { collection: null, documents: all } } : {}) });
+      void send(text, { files: indexed, fileStatus: status, ...(onlyThese && !freeform ? { scope: { collection: null, documents: all } } : {}) });
       setInput("");
     } catch (e) {
       setUploadNote(e instanceof Error ? e.message : "The files couldn't be added.");
@@ -398,6 +482,20 @@ export function ChatThread() {
     setStaged([...staged.filter((s) => !ok.some((f) => f.name === s.file.name)), ...ok.map((file) => ({ file }))]);
     setUploadNote(skipped.length ? `Not attached (DocuRAG can't read these kinds of files): ${skipped.join(", ")}` : null);
     inputRef.current?.focus();
+    // Already in the library? Then ask what to do before anything is sent.
+    const chat = activeId;
+    checkDocuments(ok)
+      .then((found) =>
+        setStaging((st) =>
+          st.chat !== chat ? st : { ...st, items: st.items.map((it) => (found.has(it.file.name) && !it.conflict ? { ...it, conflict: found.get(it.file.name) } : it)) }
+        )
+      )
+      .catch(() => {}); // can't check: the upload will still replace a file of the same name, as before
+  }
+
+  const undecided = staged.filter((s) => s.conflict && !s.choice);
+  function choose(s: Staged, choice: ConflictChoice) {
+    setStaged(staged.map((x) => (x === s ? { ...x, choice } : x)));
   }
 
   function handleSubmit(e: FormEvent) {
@@ -468,7 +566,7 @@ export function ChatThread() {
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
+      <div onClick={backToLatest} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
         {messages.length === 0 && !loading && (
           <div className={`flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground ${APPEAR}`}>
             <p className="text-base font-semibold text-foreground">
@@ -532,11 +630,12 @@ export function ChatThread() {
             ) : m.role === "user" ? (
               <div id={`q-${m.versionId}`} className={`group flex max-w-[65%] flex-col items-end gap-1 self-end ${APPEAR}`}>
                 <div
+                  onClick={(e) => openTrace(e, m.versionId)}
                   className={`rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm transition-shadow duration-300 ${glow("question", m.versionId)}`}
                 >
                   <Collapsible max={168}>{body(m.content)}</Collapsible>
                 </div>
-                {m.files && <FileChips files={m.files} />}
+                {m.files && <FileChips files={m.files} status={m.fileStatus} />}
                 <div className="flex items-center gap-1">
                   {m.versions > 1 && (
                     <div className="flex items-center text-xs text-muted-foreground">
@@ -589,7 +688,8 @@ export function ChatThread() {
             ) : (
               <div
                 id={`a-${m.versionId}`}
-                className={`group max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${APPEAR}`}
+                onClick={(e) => openTrace(e, m.versionId)}
+                className={`group max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${shownInRail(m.versionId)} ${APPEAR}`}
               >
                 <Collapsible max={420}>{answerBody(m.content, m.versionId, new Set(m.citations.map((c) => c.index)))}</Collapsible>
                 {m.citations.length > 0 && (
@@ -626,6 +726,9 @@ export function ChatThread() {
                   )}
                   at={m.at}
                   onRetry={() => void retry(m.turnId)}
+                  speechId={m.versionId}
+                  speechText={m.content}
+                  onTrace={() => (inspected?.versionId === m.versionId ? clearInspect() : inspectAnswer(m.versionId))}
                   retryDisabled={busy}
                   details={prefs.showDetails}
                   times={prefs.showMessageTimes}
@@ -662,11 +765,25 @@ export function ChatThread() {
                 <li
                   key={s.file.name}
                   title={s.error ?? "Added to your library when you send"}
-                  className={`flex max-w-full items-center gap-1.5 rounded-lg border border-dashed px-2 py-1 text-xs ${s.error ? "border-red-500/50 text-red-500" : "border-muted-foreground/40"}`}
+                  className={`flex max-w-full items-center gap-1.5 rounded-lg border border-dashed px-2 py-1 text-xs ${
+                    s.error ? "border-red-500/50 text-red-500" : s.conflict && !s.choice ? "border-amber-500/60" : "border-muted-foreground/40"
+                  }`}
                 >
                   <Icon name="file" size={12} />
                   <span className="truncate">{s.file.name}</span>
-                  <span className="flex-shrink-0 text-muted-foreground">{s.error ? s.error : formatSize(s.file.size)}</span>
+                  <span className="flex-shrink-0 text-muted-foreground">
+                    {s.error
+                      ? s.error
+                      : s.choice === "existing"
+                        ? "· using the one in your library"
+                        : s.choice === "replace"
+                          ? "· will replace it"
+                          : s.choice === "copy"
+                            ? s.conflict?.exists
+                              ? `· as ${s.conflict.copyName}`
+                              : "· adding anyway"
+                            : formatSize(s.file.size)}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setStaged(staged.filter((x) => x !== s))}
@@ -682,10 +799,30 @@ export function ChatThread() {
               ))}
             </ul>
           )}
+          {undecided.map((s) => (
+            <div key={`ask-${s.file.name}`} role="group" aria-label={`${s.file.name} is already in your library`} className="flex flex-wrap items-center gap-1.5 rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-xs">
+              <span className="mr-1">
+                <span className="font-semibold">{s.file.name}</span> {describeConflict(s.conflict!)}.
+              </span>
+              {(s.conflict!.identical || s.conflict!.identicalTo.length > 0) && (
+                <button type="button" onClick={() => choose(s, "existing")} className="rounded-md bg-accent px-2 py-1 font-semibold text-on-accent">
+                  Use the one in your library
+                </button>
+              )}
+              {s.conflict!.exists && (
+                <button type="button" onClick={() => choose(s, "replace")} className="rounded-md border border-muted-foreground/30 px-2 py-1 font-semibold hover:bg-muted-foreground/10">
+                  Replace it
+                </button>
+              )}
+              <button type="button" onClick={() => choose(s, "copy")} className="rounded-md border border-muted-foreground/30 px-2 py-1 font-semibold hover:bg-muted-foreground/10">
+                {s.conflict!.exists ? `Keep both (as ${s.conflict!.copyName})` : "Add it anyway"}
+              </button>
+            </div>
+          ))}
           {pendingFiles.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="flex-shrink-0 text-xs text-muted-foreground">Added:</span>
-              <FileChips files={pendingFiles} onRemove={removePendingFile} align="start" label="Files added for the next question" />
+              <FileChips files={pendingFiles} status={pendingFileStatus} onRemove={removePendingFile} align="start" label="Files added for the next question" />
             </div>
           )}
           {!freeform && (
@@ -765,9 +902,9 @@ export function ChatThread() {
         ) : (
           <button
             type="submit"
-            disabled={busy || adding || (!input.trim() && staged.length === 0)}
+            disabled={busy || adding || undecided.length > 0 || (!input.trim() && staged.length === 0)}
             aria-label={input.trim() || staged.length === 0 ? "Send" : "Add the attached files"}
-            title={input.trim() ? "Send (Enter)" : staged.length ? "Add the attached files to your library (Enter)" : "Type a message to send"}
+            title={undecided.length ? "First choose what to do with files already in your library" : input.trim() ? "Send (Enter)" : staged.length ? "Add the attached files to your library (Enter)" : "Type a message to send"}
             className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-on-accent transition active:scale-95 disabled:bg-muted-foreground/15 disabled:text-muted-foreground disabled:active:scale-100"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">

@@ -9,6 +9,7 @@ import { formatBytes, usageStats } from "./insights";
 import { announceSection, flash, Panel, Popover, reducedMotion, Segmented, SwitchRow, useDisarm } from "./ui-controls";
 import { Icon } from "./icons";
 import { formatWhen, useTimeZones } from "./dates";
+import { canSpeak, speak, stopSpeaking, useSpeech, useVoices } from "./speech";
 import { num, regionName, REGIONS } from "./locale";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
@@ -187,6 +188,51 @@ function JumpMenu({ order }: { order: string[] }) {
         </>
       )}
     </div>
+  );
+}
+
+// Settings > Answers > Read aloud: an on-device voice and a speed, with a sample.
+function ReadAloudSettings() {
+  const { prefs, setPref } = useChat();
+  const voices = useVoices();
+  const speech = useSpeech();
+  if (!canSpeak()) return null;
+  const sample = "This is how DocuRAG reads an answer aloud, with the voice and speed you choose.";
+  const trying = speech.id === "settings-sample";
+  const rates: [number, string][] = [[0.85, "Slower"], [1, "Normal"], [1.25, "Faster"], [1.5, "Fastest"]];
+  return (
+    <Row label="Read aloud" hint="The speaker button under each answer. Only voices that run on this computer are listed, so nothing is sent anywhere to be spoken.">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Read-aloud voice"
+            value={prefs.speechVoice ?? ""}
+            onChange={(e) => setPref("speechVoice", e.target.value || null)}
+            className="well min-w-0 max-w-xs flex-1 rounded-lg px-3 py-2 text-sm"
+          >
+            <option value="">System default</option>
+            {voices.map((v) => (
+              <option key={v.voiceURI} value={v.voiceURI}>
+                {v.name} ({v.lang})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => (trying ? stopSpeaking() : speak("settings-sample", sample, { voice: prefs.speechVoice, rate: prefs.speechRate }))}
+            className="rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs font-semibold text-accent"
+          >
+            {trying ? "Stop" : "Try it"}
+          </button>
+        </div>
+        <Segmented
+          label="Read-aloud speed"
+          value={String(prefs.speechRate)}
+          options={rates.map(([v, label]) => ({ value: String(v), label }))}
+          onChange={(v) => setPref("speechRate", Number(v))}
+        />
+      </div>
+    </Row>
   );
 }
 
@@ -484,6 +530,7 @@ export function Settings() {
               onChange={(v) => setPref("streamText", v)}
               hint="Words appear as the model writes them, and Stop ends the work on the server. Turn off to wait and see the finished answer at once."
             />
+            <ReadAloudSettings />
             <SwitchRow
               label="Citation-check notes"
               checked={prefs.showCitationNotes}

@@ -45,17 +45,19 @@ export function keyWords(text: string): Set<string> {
 
 // Splits an answer into sentences with the [n] markers each one carries (possibly none).
 // A marker opening a sentence ("... info. [1] It ...") belongs to the one before.
-type Unit = { sentence: string; indexes: number[]; line: number };
+type Unit = { sentence: string; indexes: number[]; line: number; item: boolean; colon: boolean }; // item: a list line; colon: ends with ":"
+
+const LIST_LINE = /^\s*(?:[-*+•]|\d+[.)])\s+/;
 
 // The same split, also saying which line (paragraph or list item) each sentence is on.
 function sentencesWithLines(answer: string): Unit[] {
   const units = answer
     .split(/\n+/)
-    .flatMap((line, n) => line.split(/(?<=[.!?])\s+/).map((u) => ({ text: u.trim(), line: n })))
+    .flatMap((line, n) => line.split(/(?<=[.!?])\s+/).map((u) => ({ text: u.trim(), line: n, item: LIST_LINE.test(line) })))
     .filter((u) => u.text);
 
   const out: Unit[] = [];
-  for (const { text: unit, line } of units) {
+  for (const { text: unit, line, item } of units) {
     let rest = unit;
     const lead = unit.match(/^((?:\[\d+\]\s*)+)(.*)$/);
     if (lead && out.length > 0) {
@@ -70,7 +72,7 @@ function sentencesWithLines(answer: string): Unit[] {
       .replace(/\*\*/g, "") // bold markers left inside ("Exclusion Limits:** There are...")
       .replace(/\s+/g, " ")
       .trim();
-    out.push({ sentence, indexes, line });
+    out.push({ sentence, indexes, line, item, colon: /:\s*(?:\[\d+\]\s*)*$/.test(rest.trim()) });
   }
   return out.filter((s) => s.sentence.length > 0);
 }
@@ -114,14 +116,21 @@ function isMeta(sentence: string): boolean {
 export function uncitedStatements(answer: string, passages: { index: number; text: string }[] = []): string[] {
   const units = sentencesWithLines(answer);
   const byIndex = new Map(passages.map((p) => [p.index, keyWords(p.text)]));
+  const supports = (n: Unit | undefined, words: Set<string>) => {
+    if (!n || n.indexes.length === 0) return false;
+    const pool = new Set(n.indexes.flatMap((k) => [...(byIndex.get(k) ?? [])]));
+    return pool.size > 0 && [...words].filter((w) => pool.has(w)).length / words.size >= SUPPORT_THRESHOLD;
+  };
+  // The line that introduces a list ("...built from several core elements [5]:").
+  const leadIn = (i: number) => {
+    let j = i - 1;
+    while (j >= 0 && units[j].item) j--;
+    return j >= 0 && units[j].colon && units[j].line < units[i].line ? units[j] : undefined;
+  };
   const covered = (i: number) => {
     const words = keyWords(units[i].sentence);
-    return [i - 1, i + 1].some((j) => {
-      const n = units[j];
-      if (!n || n.line !== units[i].line || n.indexes.length === 0) return false;
-      const pool = new Set(n.indexes.flatMap((k) => [...(byIndex.get(k) ?? [])]));
-      return pool.size > 0 && [...words].filter((w) => pool.has(w)).length / words.size >= SUPPORT_THRESHOLD;
-    });
+    if ([i - 1, i + 1].some((j) => units[j]?.line === units[i].line && supports(units[j], words))) return true;
+    return units[i].item && supports(leadIn(i), words); // a list item, covered by the cited line introducing it
   };
   return units
     .filter((s, i) => s.indexes.length === 0 && !isMeta(s.sentence) && keyWords(s.sentence).size >= MIN_UNCITED_KEY_WORDS && !covered(i))

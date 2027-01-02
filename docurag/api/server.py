@@ -24,6 +24,8 @@ P.S. File contains 3 sections, 23 classes, and 66 functions.
 
 
 import asyncio
+from pathlib import Path
+import hashlib
 import contextlib
 import importlib.util
 import json
@@ -42,7 +44,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware  # refuse reque
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field  # request/response validation
 
-from ..core import access, agent, cache, export, keys, library, models, network, protect, stats, viewer
+from ..core import access, agent, cache, export, keys, library, metadata, models, network, protect, stats, viewer
 from ..core import pipeline as rag
 
 
@@ -55,6 +57,15 @@ class HistoryTurn(BaseModel):
     question: str
     answer: str
     freeform: bool = False # answered in Freeform mode: labeled as such when passed to the model
+    files: List[str] = Field([], max_length=50) # files attached to that question
+
+
+# CLASS 1a
+class Attachment(BaseModel):
+    """A file attached to the question being asked, and whether it was already in the library."""
+
+    name: str = Field(..., max_length=300)
+    status: Optional[Literal["new", "same", "changed"]] = None
 
 
 # CLASS 2
@@ -69,6 +80,7 @@ class Instructions(BaseModel):
 # CLASS 4
 class AskRequest(BaseModel):
     """Body for POST/ask."""
+    attachments: List[Attachment] = Field([], max_length=50) # files attached to this question
     instructions: Optional[Instructions] = None # the user's own, from Settings > Answers
     think: Optional[bool] = None # let a thinking model think first (Ollama); None uses OLLAMA_THINK
     stream_text: bool = True # /ask/stream: send the answer as it's written, piece by piece
@@ -199,6 +211,7 @@ class ExportMessage(BaseModel):
     model: Optional[str] = None     # the model that answered, as shown in the chat
     freeform: bool = False          # answered in Freeform mode
     when: Optional[str] = Field(None, max_length=80) # when it was sent, already written as the user's settings say
+    files: List[str] = Field([], max_length=50)      # files added from the chat just before a question
 
 
 # CLASS 13
@@ -208,6 +221,21 @@ class ExportRequest(BaseModel):
     title: str = Field("Chat", max_length=300)
     messages: List[ExportMessage] = Field(..., min_length=1, max_length=2000)
     exported: Optional[str] = Field(None, max_length=80) # when it was exported, written by the browser; only if the user chose times in exports
+
+# CLASS 13b
+class CheckFile(BaseModel):
+    """A file about to be added: its name and SHA-256, worked out in the browser."""
+
+    name: str = Field(..., max_length=300)
+    sha256: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+
+
+# CLASS 13c
+class CheckRequest(BaseModel):
+    """Body for POST /documents/check."""
+
+    files: List[CheckFile] = Field(..., min_length=1, max_length=100)
+
 
 # CLASS 14
 class ViewRequest(BaseModel):
@@ -480,7 +508,9 @@ def _check_can_answer(req: AskRequest):
 def _answer(req: AskRequest) -> "AskResponse":
     """Answers a question that passed _check_can_answer (shared by /ask and /ask/stream)."""
 
-    history = [(t.question, f"{rag.GENERAL_LABEL} {t.answer}" if t.freeform else t.answer) for t in req.history]
+    history = [(t.question + rag.attachment_note([{"name": f} for f in t.files]),
+                f"{rag.GENERAL_LABEL} {t.answer}" if t.freeform else t.answer) for t in req.history]
+    note = rag.attachment_note([a.model_dump() for a in req.attachments])   # so "this file" means something
 
     mine = req.instructions.model_dump() if req.instructions and req.instructions.text.strip() else None
     used = "default" if not mine else ("replaced" if mine["mode"] == "replace" and req.mode == "single_pass" else "added")
@@ -488,16 +518,16 @@ def _answer(req: AskRequest) -> "AskResponse":
         with network.tagged(instructions=used), rag.within(req.sources):
             if req.mode == "freeform":
                 answer, citations, docs, meta = rag.freeform_answer(
-                    req.question, _llm_kwargs(req), with_meta=True, history=history, instructions=mine)
+                    req.question + note, _llm_kwargs(req), with_meta=True, history=history, instructions=mine)
                 trace = []
             elif req.mode == "agentic":
                 answer, citations, docs, trace, meta = agent.answer_with_agent(
-                    req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history, instructions=mine
+                    req.question + note, req.top_k, _llm_kwargs(req), with_meta=True, history=history, instructions=mine
                 )
             else:
                 answer, citations, docs, meta = rag.answer_with_citations(
                     req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history,
-                    route=req.route, instructions=mine,
+                    route=req.route, instructions=mine, note=note,
                 )
                 trace = []
     except Exception as e:
@@ -626,8 +656,41 @@ def get_stats():
 
 
 # FUNCTION 14
+@app.post("/documents/check")
+def check_documents(req: CheckRequest):
+    """
+    Before adding files, says which are already in the library: a file of the
+    same name (identical or not), or the same contents under another name, and
+    a free name for keeping both. Nothing is saved.
+
+    Returns:
+        {"results": [{"name", "exists", "identical", "identical_to": [...], "copy_name"}]}
+    """
+
+    manifest = rag.load_manifest()
+    out = []
+    for f in req.files:
+        name = library.safe_document_name(f.name)
+        if name is None:
+            continue                                  # the upload itself will say why it's refused
+        path = rag.PDF_PATH / name
+        exists = path.is_file()
+        identical = exists and rag.sha256_file(path) == f.sha256
+        same_contents = sorted(n for n, m in manifest.items()
+                               if n != name and m.get("sha256") == f.sha256 and (rag.PDF_PATH / n).is_file())
+        stem, suffix = Path(name).stem, Path(name).suffix
+        k = 2
+        while (rag.PDF_PATH / f"{stem} ({k}){suffix}").exists():
+            k += 1
+        out.append({"name": name, "exists": exists, "identical": identical, "identical_to": same_contents,
+                    "copy_name": f"{stem} ({k}){suffix}"})
+
+    return {"results": out}
+
+
 @app.post("/documents")
-def upload_documents(files: List[UploadFile] = File(...)):
+def upload_documents(files: List[UploadFile] = File(...),
+                     strip_metadata: bool = Query(False, description="Remove metadata from each file before it's indexed")):
     """
     Saves uploaded PDFs into the PDF folder and indexes them right away.
 
@@ -635,22 +698,27 @@ def upload_documents(files: List[UploadFile] = File(...)):
         files: One or more PDFs, sent as the multipart form field "files".
 
     Returns:
-        Per-file results (indexed, failed, or rejected with a reason), the
-        number of chunks added, and the updated document list.
+        Per-file results (indexed, failed, or rejected with a reason, and with
+        strip_metadata what was removed), the number of chunks added, and the
+        updated document list.
     """
 
-    results, saved = [], []
+    results, saved, cleaned, before = [], [], {}, {}
     for f in files:
         name = library.safe_document_name(f.filename)
         if name is None:
             results.append({"name": f.filename or "unnamed", "status": "rejected",
                             "reason": "Only PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown (TXT, MD), web pages (HTML), and Word files (DOCX) are accepted"})
             continue
+        existing = rag.PDF_PATH / name
+        before[name] = hashlib.sha256(existing.read_bytes()).hexdigest() if existing.is_file() else None
         reason = library.save_document(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
         if reason:
             results.append({"name": name, "status": "rejected", "reason": reason})
         else:
             saved.append(name)
+            if strip_metadata:                        # before indexing, so the index fingerprints the clean file
+                cleaned[name] = metadata.strip(rag.PDF_PATH / name)
 
     try:
         added = rag.add_new_pdfs_if_needed() if saved else 0
@@ -668,6 +736,14 @@ def upload_documents(files: List[UploadFile] = File(...)):
         else:
             hint = "" if rag.ocr_available() else " OCR is off or not installed, so scans and images can't be read."
             results.append({"name": name, "status": "failed", "chunks": 0, "reason": "No text could be read." + hint})
+
+    for r in results:
+        old = before.get(r["name"], "absent")
+        if r["status"] != "rejected" and old != "absent":   # was it already in the library?
+            now = hashlib.sha256((rag.PDF_PATH / r["name"]).read_bytes()).hexdigest()
+            r["existing"] = "new" if old is None else "same" if old == now else "changed"
+        if r["name"] in cleaned:
+            r["metadata"] = {**cleaned[r["name"]], "summary": metadata.describe(cleaned[r["name"]])}
 
     return {"results": results, "chunks_added": added, "files": library.list_documents()}
 

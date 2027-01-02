@@ -12,8 +12,10 @@ export function FileChips({
   onRemove,
   align = "end",
   label = "Files added",
+  status,
 }: {
   files: string[];
+  status?: Record<string, "new" | "same" | "changed">; // shown as "already in your library" or "updated"
   onRemove?: (name: string) => void; // shown only for files waiting to be sent
   align?: "start" | "end";
   label?: string;
@@ -36,6 +38,8 @@ export function FileChips({
                 <Icon name="file" size={12} />
               </span>
               <span className="truncate">{name}</span>
+              {status?.[name] === "same" && <span className="flex-shrink-0 text-muted-foreground">· already in your library</span>}
+              {status?.[name] === "changed" && <span className="flex-shrink-0 text-muted-foreground">· updated in your library</span>}
             </button>
             {onRemove && (
               <button
