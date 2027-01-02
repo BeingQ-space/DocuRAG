@@ -26,6 +26,7 @@ export type UploadResult = {
   chunks?: number;
   reason?: string | null;
   metadata?: { removed: string[]; note: string | null; summary: string }; // when metadata removal is on
+  existing?: "new" | "same" | "changed"; // was it already in the library?
 };
 
 async function errorText(res: Response): Promise<string> {

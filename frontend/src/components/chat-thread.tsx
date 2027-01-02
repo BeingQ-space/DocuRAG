@@ -1,5 +1,6 @@
 "use client";
 
+import type React from "react";
 import { duration, num } from "./locale";
 import {
   Fragment,
@@ -58,6 +59,7 @@ import { Collapsible } from "./ui-controls";
 import { LiveProgress } from "./live-progress";
 import { ScopePicker } from "./collections";
 import { FileChips } from "./file-chips";
+import { canSpeak, speak, stopSpeaking, useSpeech } from "./speech";
 import { Icon } from "./icons";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
@@ -86,6 +88,38 @@ function tokenCount(meta: AnswerMeta): number | null {
 }
 
 // Which model answered (as the provider reported it), tokens, load time, speed.
+// Read aloud: speaks the answer with an on-device voice. While it speaks, the
+// button becomes Stop and shows how far along it is.
+function ReadAloudButton({ id, text }: { id: string; text: string }) {
+  const { prefs } = useChat();
+  const speech = useSpeech();
+  if (!canSpeak()) return null;
+  const mine = speech.id === id;
+  return (
+    <button
+      type="button"
+      aria-pressed={mine}
+      aria-label={mine ? "Stop reading aloud" : "Read aloud"}
+      title={mine ? `Stop reading (part ${speech.part + 1} of ${speech.parts})` : "Read aloud"}
+      onClick={() => (mine ? stopSpeaking() : speak(id, text, { voice: prefs.speechVoice, rate: prefs.speechRate }))}
+      className={`${ICON_BUTTON} ${mine ? "text-accent" : ""}`}
+    >
+      {mine ? (
+        <span className="flex items-center gap-1">
+          <span aria-hidden="true" className="flex h-3 items-end gap-[2px]">
+            {[0, 1, 2].map((b) => (
+              <span key={b} className="w-[2px] animate-pulse rounded-full bg-current motion-reduce:animate-none" style={{ height: `${6 + ((b * 5 + speech.part * 3) % 7)}px`, animationDelay: `${b * 150}ms` }} />
+            ))}
+          </span>
+          <Icon name="stop" size={11} />
+        </span>
+      ) : (
+        <Icon name="speaker" size={14} />
+      )}
+    </button>
+  );
+}
+
 function AnswerFooter({
   meta,
   copyText,
@@ -95,10 +129,16 @@ function AnswerFooter({
   details,
   times,
   when,
+  speechId,
+  speechText,
+  onTrace,
 }: {
   meta: AnswerMeta;
   copyText: string;
   at?: number;
+  speechId: string; // this answer, for read aloud
+  speechText: string;
+  onTrace: () => void; // show this answer's Trace
   onRetry: () => void;
   retryDisabled: boolean;
   details: boolean; // Settings > Appearance > Answer details: tokens and timing
@@ -130,6 +170,10 @@ function AnswerFooter({
       <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
         {times && <TimeAgo at={at} prefs={when} className="mr-1" />}
         <CopyButton text={copyText} label="Copy answer" />
+        <ReadAloudButton id={speechId} text={speechText} />
+        <button type="button" onClick={onTrace} aria-label="Show this answer's trace" title="Show this answer's trace" className={ICON_BUTTON}>
+          <Icon name="activity" size={14} />
+        </button>
         <RetryButton onClick={onRetry} disabled={retryDisabled} />
       </span>
     </div>
@@ -281,6 +325,8 @@ export function ChatThread() {
     freeform,
     prefs,
     inspectCitation,
+    inspectAnswer,
+    inspected,
     renderMarkdown,
     focus,
     send,
@@ -289,6 +335,7 @@ export function ChatThread() {
     retry,
     switchVersion,
     pendingFiles,
+    pendingFileStatus,
     addPendingFiles,
     removePendingFile,
   } = useChat();
@@ -340,6 +387,18 @@ export function ChatThread() {
     scrollWithin(el, "center");
   }, [focus]);
 
+  // Click a question or an answer to see its Trace. Clicks on links, buttons, and
+  // citations do their own thing, and selecting text doesn't count as a click.
+  function openTrace(e: React.MouseEvent, versionId: string) {
+    const target = e.target as Element;
+    if (target.closest("a, button, input, textarea, select, summary, label, [role=button]")) return;
+    if (window.getSelection()?.toString().trim()) return;
+    inspectAnswer(versionId);
+  }
+  // The answer whose details the Activity panel shows (after a click), marked by a line at its side.
+  const shownInRail = (versionId: string) =>
+    inspected?.versionId === versionId ? "shadow-[inset_3px_0_0_0_var(--color-accent)] pl-3" : "";
+
   const glow = (role: "question" | "answer", versionId: string) =>
     focus?.versionId === versionId && focus.role === role ? "ring-2 ring-accent/60" : "ring-0 ring-transparent";
 
@@ -369,20 +428,21 @@ export function ChatThread() {
       const indexed = results.filter((r) => r.status === "indexed").map((r) => r.name);
       const failed = results.filter((r) => r.status !== "indexed");
       const removed = results.filter((r) => r.metadata).map((r) => `${r.name}: ${r.metadata!.summary}`);
+      const status = Object.fromEntries(results.filter((r) => r.existing).map((r) => [r.name, r.existing!]));
       if (failed.length > 0) {
         setStaged(list.filter((s) => failed.some((f) => f.name === s.file.name)).map((s) => ({ ...s, error: failed.find((f) => f.name === s.file.name)?.reason ?? "couldn't be added" })));
-        if (indexed.length) addPendingFiles(indexed);
+        if (indexed.length) addPendingFiles(indexed, status);
         setUploadNote([...removed, `${failed.length === 1 ? "A file" : `${failed.length} files`} couldn't be added, so nothing was asked yet. Remove it or fix it, then send again.`].join(" "));
         return;
       }
       setStaged([]);
       setUploadNote(removed.length ? removed.join(" ") : null);
       if (!text) {
-        addPendingFiles(indexed); // added with no question: they wait for the next one
+        addPendingFiles(indexed, status); // added with no question: they wait for the next one
         return;
       }
       const all = [...new Set([...pendingFiles, ...indexed])];
-      void send(text, { files: indexed, ...(onlyThese && !freeform ? { scope: { collection: null, documents: all } } : {}) });
+      void send(text, { files: indexed, fileStatus: status, ...(onlyThese && !freeform ? { scope: { collection: null, documents: all } } : {}) });
       setInput("");
     } catch (e) {
       setUploadNote(e instanceof Error ? e.message : "The files couldn't be added.");
@@ -532,11 +592,12 @@ export function ChatThread() {
             ) : m.role === "user" ? (
               <div id={`q-${m.versionId}`} className={`group flex max-w-[65%] flex-col items-end gap-1 self-end ${APPEAR}`}>
                 <div
+                  onClick={(e) => openTrace(e, m.versionId)}
                   className={`rounded-[1.75rem] border border-accent/30 bg-accent/15 px-4 py-3.5 text-sm transition-shadow duration-300 ${glow("question", m.versionId)}`}
                 >
                   <Collapsible max={168}>{body(m.content)}</Collapsible>
                 </div>
-                {m.files && <FileChips files={m.files} />}
+                {m.files && <FileChips files={m.files} status={m.fileStatus} />}
                 <div className="flex items-center gap-1">
                   {m.versions > 1 && (
                     <div className="flex items-center text-xs text-muted-foreground">
@@ -589,7 +650,8 @@ export function ChatThread() {
             ) : (
               <div
                 id={`a-${m.versionId}`}
-                className={`group max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${APPEAR}`}
+                onClick={(e) => openTrace(e, m.versionId)}
+                className={`group max-w-[72%] self-start rounded-2xl px-1 text-sm leading-relaxed transition-shadow duration-300 ${glow("answer", m.versionId)} ${shownInRail(m.versionId)} ${APPEAR}`}
               >
                 <Collapsible max={420}>{answerBody(m.content, m.versionId, new Set(m.citations.map((c) => c.index)))}</Collapsible>
                 {m.citations.length > 0 && (
@@ -626,6 +688,9 @@ export function ChatThread() {
                   )}
                   at={m.at}
                   onRetry={() => void retry(m.turnId)}
+                  speechId={m.versionId}
+                  speechText={m.content}
+                  onTrace={() => inspectAnswer(m.versionId)}
                   retryDisabled={busy}
                   details={prefs.showDetails}
                   times={prefs.showMessageTimes}
@@ -685,7 +750,7 @@ export function ChatThread() {
           {pendingFiles.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="flex-shrink-0 text-xs text-muted-foreground">Added:</span>
-              <FileChips files={pendingFiles} onRemove={removePendingFile} align="start" label="Files added for the next question" />
+              <FileChips files={pendingFiles} status={pendingFileStatus} onRemove={removePendingFile} align="start" label="Files added for the next question" />
             </div>
           )}
           {!freeform && (

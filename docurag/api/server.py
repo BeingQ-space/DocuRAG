@@ -24,6 +24,7 @@ P.S. File contains 3 sections, 23 classes, and 66 functions.
 
 
 import asyncio
+import hashlib
 import contextlib
 import importlib.util
 import json
@@ -55,6 +56,15 @@ class HistoryTurn(BaseModel):
     question: str
     answer: str
     freeform: bool = False # answered in Freeform mode: labeled as such when passed to the model
+    files: List[str] = Field([], max_length=50) # files attached to that question
+
+
+# CLASS 1a
+class Attachment(BaseModel):
+    """A file attached to the question being asked, and whether it was already in the library."""
+
+    name: str = Field(..., max_length=300)
+    status: Optional[Literal["new", "same", "changed"]] = None
 
 
 # CLASS 2
@@ -69,6 +79,7 @@ class Instructions(BaseModel):
 # CLASS 4
 class AskRequest(BaseModel):
     """Body for POST/ask."""
+    attachments: List[Attachment] = Field([], max_length=50) # files attached to this question
     instructions: Optional[Instructions] = None # the user's own, from Settings > Answers
     think: Optional[bool] = None # let a thinking model think first (Ollama); None uses OLLAMA_THINK
     stream_text: bool = True # /ask/stream: send the answer as it's written, piece by piece
@@ -481,7 +492,9 @@ def _check_can_answer(req: AskRequest):
 def _answer(req: AskRequest) -> "AskResponse":
     """Answers a question that passed _check_can_answer (shared by /ask and /ask/stream)."""
 
-    history = [(t.question, f"{rag.GENERAL_LABEL} {t.answer}" if t.freeform else t.answer) for t in req.history]
+    history = [(t.question + rag.attachment_note([{"name": f} for f in t.files]),
+                f"{rag.GENERAL_LABEL} {t.answer}" if t.freeform else t.answer) for t in req.history]
+    note = rag.attachment_note([a.model_dump() for a in req.attachments])   # so "this file" means something
 
     mine = req.instructions.model_dump() if req.instructions and req.instructions.text.strip() else None
     used = "default" if not mine else ("replaced" if mine["mode"] == "replace" and req.mode == "single_pass" else "added")
@@ -489,16 +502,16 @@ def _answer(req: AskRequest) -> "AskResponse":
         with network.tagged(instructions=used), rag.within(req.sources):
             if req.mode == "freeform":
                 answer, citations, docs, meta = rag.freeform_answer(
-                    req.question, _llm_kwargs(req), with_meta=True, history=history, instructions=mine)
+                    req.question + note, _llm_kwargs(req), with_meta=True, history=history, instructions=mine)
                 trace = []
             elif req.mode == "agentic":
                 answer, citations, docs, trace, meta = agent.answer_with_agent(
-                    req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history, instructions=mine
+                    req.question + note, req.top_k, _llm_kwargs(req), with_meta=True, history=history, instructions=mine
                 )
             else:
                 answer, citations, docs, meta = rag.answer_with_citations(
                     req.question, req.top_k, _llm_kwargs(req), with_meta=True, history=history,
-                    route=req.route, instructions=mine,
+                    route=req.route, instructions=mine, note=note,
                 )
                 trace = []
     except Exception as e:
@@ -642,13 +655,15 @@ def upload_documents(files: List[UploadFile] = File(...),
         updated document list.
     """
 
-    results, saved, cleaned = [], [], {}
+    results, saved, cleaned, before = [], [], {}, {}
     for f in files:
         name = library.safe_document_name(f.filename)
         if name is None:
             results.append({"name": f.filename or "unnamed", "status": "rejected",
                             "reason": "Only PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown (TXT, MD), web pages (HTML), and Word files (DOCX) are accepted"})
             continue
+        existing = rag.PDF_PATH / name
+        before[name] = hashlib.sha256(existing.read_bytes()).hexdigest() if existing.is_file() else None
         reason = library.save_document(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
         if reason:
             results.append({"name": name, "status": "rejected", "reason": reason})
@@ -675,6 +690,10 @@ def upload_documents(files: List[UploadFile] = File(...),
             results.append({"name": name, "status": "failed", "chunks": 0, "reason": "No text could be read." + hint})
 
     for r in results:
+        old = before.get(r["name"], "absent")
+        if r["status"] != "rejected" and old != "absent":   # was it already in the library?
+            now = hashlib.sha256((rag.PDF_PATH / r["name"]).read_bytes()).hexdigest()
+            r["existing"] = "new" if old is None else "same" if old == now else "changed"
         if r["name"] in cleaned:
             r["metadata"] = {**cleaned[r["name"]], "summary": metadata.describe(cleaned[r["name"]])}
 

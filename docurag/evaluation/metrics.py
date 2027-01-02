@@ -197,17 +197,21 @@ def cited_sentences(answer):
         A list of (sentence, [indexes]) pairs, uncited sentences included.
     """
 
-    return [(s, i) for s, i, _line in _sentences_with_lines(answer)]
+    return [(u[0], u[1]) for u in _sentences_with_lines(answer)]
 
 
 # FUNCTION 9
 def _sentences_with_lines(answer):
-    """The same split, as (sentence, [indexes], line): which line (paragraph or list item) it's on."""
+    """
+    The same split, as (sentence, [indexes], line, item, colon): which line it's on,
+    whether that line is a list item, and whether the sentence ends with a colon.
+    """
 
-    units = [(u.strip(), n) for n, line in enumerate((answer or "").split("\n"))
+    list_line = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
+    units = [(u.strip(), n, bool(list_line.match(line))) for n, line in enumerate((answer or "").split("\n"))
              for u in re.split(r"(?<=[.!?])\s+", line) if u.strip()]
     out = []
-    for unit, line in units:
+    for unit, line, item in units:
         rest = unit
         lead = re.match(r"^((?:\[\d+\]\s*)+)(.*)$", unit)
         if lead and out:
@@ -217,7 +221,7 @@ def _sentences_with_lines(answer):
             continue
         indexes = [int(n) for n in re.findall(r"\[(\d+)\]", rest)]
         sentence = re.sub(r"\s+", " ", re.sub(r"\*\*", "", re.sub(r"^[\s*+\-•#>]+", "", re.sub(r"\s*\[\d+\]", "", rest)))).strip()
-        out.append((sentence, indexes, line))
+        out.append((sentence, indexes, line, item, bool(re.search(r":\s*(?:\[\d+\]\s*)*$", rest.strip()))))
 
     return [u for u in out if u[0]]
 
@@ -250,17 +254,26 @@ def uncited_statements(answer, passages=None):
     units = _sentences_with_lines(answer)
     pools = {p["index"]: key_words(p["text"]) for p in (passages or [])}
 
+    def supports(unit, words):
+        if not unit or not unit[1]:
+            return False
+        pool = set().union(*(pools.get(n, set()) for n in unit[1]))
+        return bool(pool) and len(words & pool) / len(words) >= SUPPORT_THRESHOLD
+
+    def lead_in(i):
+        j = i - 1
+        while j >= 0 and units[j][3]:
+            j -= 1
+        return units[j] if j >= 0 and units[j][4] and units[j][2] < units[i][2] else None
+
     def covered(i):
         words = key_words(units[i][0])
-        for j in (i - 1, i + 1):
-            if 0 <= j < len(units) and units[j][2] == units[i][2] and units[j][1]:
-                pool = set().union(*(pools.get(n, set()) for n in units[j][1]))
-                if pool and len(words & pool) / len(words) >= SUPPORT_THRESHOLD:
-                    return True
-        return False
+        if any(0 <= j < len(units) and units[j][2] == units[i][2] and supports(units[j], words) for j in (i - 1, i + 1)):
+            return True
+        return units[i][3] and supports(lead_in(i), words)   # a list item, covered by the cited line introducing it
 
-    return [s for i, (s, indexes, _line) in enumerate(units)
-            if not indexes and not meta(s) and len(key_words(s)) >= 6 and not covered(i)]
+    return [u[0] for i, u in enumerate(units)
+            if not u[1] and not meta(u[0]) and len(key_words(u[0])) >= 6 and not covered(i)]
 
 
 # FUNCTION 11

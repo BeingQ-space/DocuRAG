@@ -75,7 +75,8 @@ export type AskResult = {
   askedAt?: number; // when it was asked (shown only as Settings > Date & time allows)
 };
 
-export type HistoryTurn = { question: string; answer: string; freeform: boolean };
+export type HistoryTurn = { question: string; answer: string; freeform: boolean; files?: string[] };
+export type FileStatus = "new" | "same" | "changed"; // was an attached file already in the library?
 
 // One search match, pointing at a question or answer in any chat and version.
 export type SearchHit = {
@@ -112,6 +113,7 @@ export type Version = {
   freeform?: boolean; // asked in Freeform mode (the model's own knowledge, no files)
   scope?: ChatScope | null; // the documents it was asked within (none: the whole library)
   files?: string[]; // files added from the chat just before this question
+  fileStatus?: Record<string, FileStatus>; // whether each was already in the library
   askedAt?: number; // ms since epoch; missing on chats saved before timestamps
   answeredAt?: number;
   reply: Reply | null;
@@ -147,6 +149,7 @@ export type Conversation = {
   freeform?: boolean; // Freeform mode
   scope?: ChatScope | null; // ask within these documents only
   pendingFiles?: string[]; // files added from the chat, shown above the composer until the next question
+  pendingFileStatus?: Record<string, FileStatus>;
 };
 
 // The flat list the views render: the versions currently shown, top to bottom.
@@ -162,6 +165,7 @@ export type Message =
       freeform?: boolean; // asked in Freeform mode
       scope?: ChatScope | null; // the documents it was asked within
       files?: string[]; // files added from the chat just before it
+      fileStatus?: Record<string, FileStatus>;
       at?: number; // when it was asked
     }
   | ({ versionId: string; turnId: string; at?: number } & Reply); // at: when the reply arrived
@@ -199,7 +203,8 @@ type ChatState = {
   scope: ChatScope | null; // the documents the open chat asks within
   setScope: (value: ChatScope | null) => void;
   pendingFiles: string[]; // files added from the chat, waiting for the next question
-  addPendingFiles: (names: string[]) => void;
+  pendingFileStatus: Record<string, FileStatus>;
+  addPendingFiles: (names: string[], status?: Record<string, FileStatus>) => void;
   removePendingFile: (name: string) => void;
   collections: Collection[] | null; // null until they've been loaded
   reloadCollections: () => void;
@@ -217,6 +222,7 @@ type ChatState = {
   inspected: Inspected | null; // the citation last clicked in an answer
   inspectedResult: AskResult | null; // that answer's result, for the right rail
   inspectCitation: (versionId: string, index: number) => void;
+  inspectAnswer: (versionId: string) => void; // show that question's Trace in the Activity panel
   clearInspect: () => void;
   providers: ProviderInfo[] | null;
   reloadModels: () => void; // after a model is added or removed
@@ -235,7 +241,7 @@ type ChatState = {
   setSmallTalk: (value: boolean) => void;
   focus: Focus | null; // a message to scroll to and highlight (from search)
   reveal: (chatId: string, versionId: string, role: "question" | "answer") => void;
-  send: (question: string, extra?: { files?: string[]; scope?: ChatScope | null }) => Promise<void>;
+  send: (question: string, extra?: { files?: string[]; fileStatus?: Record<string, FileStatus>; scope?: ChatScope | null }) => Promise<void>;
   stop: () => void; // cancel the answer being waited for
   editQuestion: (turnId: string, text: string) => Promise<void>;
   retry: (turnId: string) => Promise<void>; // ask the shown question again as a new version
@@ -285,6 +291,7 @@ export function pathMessages(root: Turn | null): Message[] {
       freeform: version.freeform,
       scope: version.scope ?? null,
       files: version.files?.length ? version.files : undefined,
+      fileStatus: version.fileStatus,
       at: version.askedAt,
     });
     if (version.reply) out.push({ ...version.reply, versionId: version.id, turnId: turn.id, at: version.answeredAt });
@@ -337,8 +344,8 @@ export function historyBefore(root: Turn | null, stopTurnId: string | null, limi
   const out: HistoryTurn[] = [];
   for (const { turn, version } of activePath(root)) {
     if (turn.id === stopTurnId) break;
-    if (version.reply?.role === "assistant")
-      out.push({ question: version.question, answer: version.reply.content, freeform: !!version.freeform });
+    if (version.reply?.role === "assistant" && version.reply.content.trim()) // an empty answer tells the model nothing
+      out.push({ question: version.question, answer: version.reply.content, freeform: !!version.freeform, ...(version.files?.length ? { files: version.files } : {}) });
   }
   return out.slice(-limit);
 }
@@ -526,6 +533,8 @@ export type Settings = {
   showMyAddresses: boolean; // Network tab: this machine's addresses, DNS, and public address (hidden by default)
   showConnectionAddresses: boolean; // Network tab: the addresses DocuRAG connected to (shown by default)
   stripMetadata: boolean; // remove author, software, dates, camera, and location details from files as they're added
+  speechVoice: string | null; // read-aloud voice (an on-device voice's URI), or the system default
+  speechRate: number; // read-aloud speed, 0.75 to 1.75
   chatSort: "newest" | "active" | "oldest" | "az"; // order of the sidebar's chat list
   chatFilter: { mode: "all" | "sourced" | "freeform"; model: string | null; withFiles: boolean }; // which chats the list shows
   showActivity: boolean; // questions-per-day chart on Insights (off by default)
@@ -579,6 +588,8 @@ const DEFAULT_SETTINGS: Settings = {
   showMyAddresses: false,
   showConnectionAddresses: true,
   stripMetadata: false,
+  speechVoice: null,
+  speechRate: 1,
   chatSort: "newest",
   chatFilter: { mode: "all", model: null, withFiles: false },
   showActivity: false,
@@ -692,6 +703,8 @@ export function reviveSettings(raw: unknown): Settings | null {
     showMyAddresses: bool(r.showMyAddresses, DEFAULT_SETTINGS.showMyAddresses),
     showConnectionAddresses: bool(r.showConnectionAddresses, DEFAULT_SETTINGS.showConnectionAddresses),
     stripMetadata: bool(r.stripMetadata, DEFAULT_SETTINGS.stripMetadata),
+    speechVoice: typeof r.speechVoice === "string" ? r.speechVoice.slice(0, 300) : null,
+    speechRate: typeof r.speechRate === "number" && r.speechRate >= 0.75 && r.speechRate <= 1.75 ? r.speechRate : 1,
     chatSort: r.chatSort === "active" || r.chatSort === "oldest" || r.chatSort === "az" ? r.chatSort : "newest",
     chatFilter: {
       mode: r.chatFilter?.mode === "sourced" || r.chatFilter?.mode === "freeform" ? r.chatFilter.mode : "all",
@@ -889,7 +902,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // Sends one question and stores the answer on that exact version, even if
   // the user switches chats or versions while waiting.
   async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[], freeform: boolean,
-                     scope: ChatScope | null = null) {
+                     scope: ChatScope | null = null, attachments: { name: string; status: FileStatus | null }[] = []) {
     const sources = freeform ? null : (scope?.documents ?? null);
     const askedAt = Date.now();
     setPending({ chatId, versionId });
@@ -916,6 +929,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           think: settings.think,
           stream_text: settings.streamText,
           ...(sources && sources.length > 0 ? { sources } : {}),
+          ...(attachments.length ? { attachments } : {}),
           ...(settings.instructionsMode !== "off" && settings.instructionsText.trim()
             ? { instructions: { mode: settings.instructionsMode, text: settings.instructionsText } }
             : {}),
@@ -997,7 +1011,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     abort.current?.abort();
   }
 
-  async function send(raw: string, extra: { files?: string[]; scope?: ChatScope | null } = {}) {
+  async function send(raw: string, extra: { files?: string[]; fileStatus?: Record<string, FileStatus>; scope?: ChatScope | null } = {}) {
     setInspected(null); // the rail follows the new answer
     const question = raw.trim();
     if (!question || pending) return;
@@ -1007,20 +1021,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const freeform = !!active.freeform;
     const attached = [...new Set([...(active.pendingFiles ?? []), ...(extra.files ?? [])])];
     const files = attached.length ? attached : undefined;
+    const fileStatus = files ? { ...(active.pendingFileStatus ?? {}), ...(extra.fileStatus ?? {}) } : undefined;
     const scope = extra.scope !== undefined ? extra.scope : chatScope(active); // attached files can narrow this one question
     const turn: Turn = {
       id: makeId("t"),
-      versions: [{ id: versionId, question, memory, freeform, scope, files, askedAt: Date.now(), reply: null, result: null, next: null }],
+      versions: [{ id: versionId, question, memory, freeform, scope, files, fileStatus, askedAt: Date.now(), reply: null, result: null, next: null }],
       active: 0,
     };
     setConversations((cs) =>
       cs.map((c) =>
         c.id === chatId
-          ? { ...c, title: c.root ? c.title : question.slice(0, 40), root: appendTurn(c.root, turn), pendingFiles: [] }
+          ? { ...c, title: c.root ? c.title : question.slice(0, 40), root: appendTurn(c.root, turn), pendingFiles: [], pendingFileStatus: {} }
           : c
       )
     );
-    await ask(chatId, versionId, question, history, freeform, scope);
+    await ask(chatId, versionId, question, history, freeform, scope, (files ?? []).map((name) => ({ name, status: fileStatus?.[name] ?? null })));
   }
 
   // Saves the edit as a new version of that question and asks it. Earlier
@@ -1033,15 +1048,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const versionId = makeId("v");
     const history = memory ? historyBefore(active.root, turnId, settings.memoryTurns) : [];
     const freeform = !!active.freeform;
-    const files = activePath(active.root).find((p) => p.turn.id === turnId)?.version.files; // added before this question
+    const before = activePath(active.root).find((p) => p.turn.id === turnId)?.version;
+    const files = before?.files; // added before this question
+    const fileStatus = before?.fileStatus;
     updateRoot(chatId, (r) =>
       updateTurn(r, turnId, (t) => ({
         ...t,
-        versions: [...t.versions, { id: versionId, question, memory, freeform, scope: chatScope(active), files, askedAt: Date.now(), reply: null, result: null, next: null }],
+        versions: [...t.versions, { id: versionId, question, memory, freeform, scope: chatScope(active), files, fileStatus, askedAt: Date.now(), reply: null, result: null, next: null }],
         active: t.versions.length,
       }))
     );
-    await ask(chatId, versionId, question, history, freeform, chatScope(active));
+    await ask(chatId, versionId, question, history, freeform, chatScope(active), (files ?? []).map((name) => ({ name, status: fileStatus?.[name] ?? null })));
   }
 
   // Asks the shown version of a question again, as a new version with the same
@@ -1097,9 +1114,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         scope: chatScope(active),
         setScope: (v) => setConversations((cs) => cs.map((c) => (c.id === active.id ? { ...c, scope: v } : c))),
         pendingFiles: active.pendingFiles ?? [],
-        addPendingFiles: (names) =>
+        pendingFileStatus: active.pendingFileStatus ?? {},
+        addPendingFiles: (names, status = {}) =>
           setConversations((cs) =>
-            cs.map((c) => (c.id === active.id ? { ...c, pendingFiles: [...new Set([...(c.pendingFiles ?? []), ...names])] } : c))
+            cs.map((c) =>
+              c.id === active.id
+                ? { ...c, pendingFiles: [...new Set([...(c.pendingFiles ?? []), ...names])], pendingFileStatus: { ...(c.pendingFileStatus ?? {}), ...status } }
+                : c
+            )
           ),
         removePendingFile: (name) =>
           setConversations((cs) =>
@@ -1124,6 +1146,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           setInspected((p) => ({ versionId, index, nonce: (p?.nonce ?? 0) + 1 }));
           // If Citations is already showing in the lower half of a split panel, it stays there.
           if (!(settings.railSplit && settings.railLowerTab === "Citations")) setRailTab("Citations");
+          setSetting("railCollapsed", false);
+        },
+        inspectAnswer: (versionId) => {
+          setInspected((p) => ({ versionId, index: -1, nonce: (p?.nonce ?? 0) + 1 }));
+          if (!(settings.railSplit && settings.railLowerTab === "Trace")) setRailTab("Trace");
           setSetting("railCollapsed", false);
         },
         clearInspect: () => setInspected(null),

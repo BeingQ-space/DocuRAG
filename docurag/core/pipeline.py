@@ -93,6 +93,8 @@ SOURCED_INSTRUCTIONS = (
         "Do not include the source filename or page in your answer text; just the "
         "bracketed number, and never copy the '(source=... page=...)' labels. "
         "Do not cite sources you don't/didn't use. "
+        "Speak of the passages as the user's documents, never as \"the context\" or \"the provided "
+        "context\", and don't describe your search (no \"Now I have the relevant context\"). "
         "Earlier turns of the conversation may come first so you can follow up on "
         "them; still answer only from the numbered context below. An earlier answer "
         "that starts with [General knowledge, not from the user's documents] did not "
@@ -1302,7 +1304,7 @@ def compose_instructions(default, instructions=None, can_replace=True):
 
 # FUNCTION 39
 def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False,
-                          history=None, route: bool = False, instructions=None):
+                          history=None, route: bool = False, instructions=None, note: str = ""):
     """
     Retrieves context, asks the LLM to answer using only that context, and returns citations.
 
@@ -1335,7 +1337,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     if route:
         report("route")
         t0 = time.perf_counter()
-        route_taken, planned, plan = plan_message(llm, history, query)
+        route_taken, planned, plan = plan_message(llm, history, query + note)
         timings["route_ms"] = _ms_since(t0)
         report("route", "done", ms=timings["route_ms"], route=route_taken)
         calls.append(plan)
@@ -1344,7 +1346,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         if route_taken == "chat":
             report("reply")
             t0 = time.perf_counter()
-            resp = chat_reply(llm, history, query)
+            resp = chat_reply(llm, history, query + note)
             reply_ms = _ms_since(t0)
             report("reply", "done", ms=reply_ms)
             answer_text = clean_answer(message_text(resp))
@@ -1407,7 +1409,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     chain = prompt | llm
     report("write")
     t0 = time.perf_counter()
-    resp = generate(chain, {"question": query, "context": context,
+    resp = generate(chain, {"question": query + note, "context": context,
                             "history": history_messages(history)})
     timings["generate_ms"] = _ms_since(t0)
     report("write", "done", ms=timings["generate_ms"])
@@ -1698,6 +1700,30 @@ def clean_answer(text):
     """
 
     return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
+
+
+# FUNCTION 49a
+def attachment_note(attachments):
+    """
+    A line added to a message that came with files, so the model knows which
+    file "this file" or "that picture" means, and whether it was already there.
+
+    Args:
+        attachments: [{"name": ..., "status": "new" | "same" | "changed" | None}]
+
+    Returns:
+        "\n[Files attached to this message: guide.pdf (already in the library, unchanged)]", or "".
+    """
+
+    said = {"new": "newly added to the library", "same": "already in the library, unchanged",
+            "changed": "already in the library; this upload replaced it with a changed version"}
+    parts = []
+    for a in attachments or []:
+        name = str(a.get("name") or "").strip()[:300]
+        if name:
+            parts.append(f"{name} ({said[a['status']]})" if a.get("status") in said else name)
+
+    return f"\n[Files attached to this message: {'; '.join(parts)}]" if parts else ""
 
 
 # FUNCTION 50
