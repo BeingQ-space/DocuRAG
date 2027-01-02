@@ -16,7 +16,7 @@
 """
 REST API for the DocuRAG pipeline.
 
-Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
+Exposes DocuRAG's retrieval and answering functions over HTTP,
 allowing other programs to query the document index.
 
 P.S. File contains 3 sections, 19 classes, and 52 functions.

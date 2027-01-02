@@ -486,6 +486,89 @@ function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
 }
 
 // Insights: everything the guard saw, plus what the operating system reports right now.
+// Friendly names for common destinations.
+const HOST_NAMES: Record<string, string> = {
+  anthropic: "Anthropic", openai: "OpenAI", google: "Google", mistral: "Mistral", groq: "Groq",
+  "huggingface.co": "Hugging Face", "registry.ollama.ai": "Ollama library", "api.anthropic.com": "Anthropic",
+};
+const hostName = (h: string) => HOST_NAMES[h] ?? HOST_NAMES[h.replace(/^www\./, "")] ?? h.replace(/^www\./, "");
+const isLocalHost = (h: string) => isLocalAddress(h) || h === "localhost";
+
+// A map of where DocuRAG connected this session: this Mac in the middle, each
+// outside destination around it, links as thick as they were busy.
+function NetworkMap({ state }: { state: NetState }) {
+  const groups = new Map<string, { name: string; count: number; blocked: number }>();
+  for (const e of state.events) {
+    if (e.kind === "setting" || e.kind === "incoming") continue;
+    const host = e.host ?? e.address;
+    if (!host || isLocalHost(host)) continue;
+    const name = hostName(host);
+    const g = groups.get(name) ?? { name, count: 0, blocked: 0 };
+    g.count++;
+    if (e.status !== "allowed") g.blocked++;
+    groups.set(name, g);
+  }
+  const all = [...groups.values()].sort((a, b) => b.count - a.count);
+  const nodes = all.slice(0, 8);
+  const more = all.length - nodes.length;
+  const W = 560, H = 300, cx = W / 2, cy = H / 2;
+  const summary = all.length
+    ? `This session, DocuRAG connected to ${all.length} outside destination${all.length === 1 ? "" : "s"}: ${all.map((g) => `${g.name} (${g.count}${g.blocked ? `, ${g.blocked} blocked` : ""})`).join(", ")}.`
+    : state.internet
+      ? "Nothing has left this Mac this session."
+      : "Internet access is off: everything stays on this Mac.";
+  return (
+    <figure className="well flex flex-col gap-2 rounded-xl p-3">
+      <figcaption className="flex items-center justify-between text-xs">
+        <span className="font-semibold">Where connections went</span>
+        <span className="text-muted-foreground">this session</span>
+      </figcaption>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} className="h-auto w-full">
+        <circle cx={cx} cy={cy} r={62} fill="none" stroke="currentColor" strokeDasharray="4 5" className="text-muted-foreground/50" />
+        <text x={cx} y={cy - 70} textAnchor="middle" className="fill-muted-foreground text-[11px]">This Mac</text>
+        {nodes.map((g, i) => {
+          const a = -Math.PI / 2 + (i * 2 * Math.PI) / nodes.length + (nodes.length === 1 ? 0 : Math.PI / nodes.length);
+          const x = cx + Math.cos(a) * 205, y = cy + Math.sin(a) * 110;
+          const width = 1.5 + Math.min(6, Math.log2(g.count + 1) * 1.6);
+          const onlyBlocked = g.blocked === g.count;
+          return (
+            <g key={g.name}>
+              <line x1={cx + Math.cos(a) * 36} y1={cy + Math.sin(a) * 36} x2={x} y2={y} stroke="currentColor" strokeWidth={width} strokeLinecap="round"
+                strokeDasharray={onlyBlocked ? "6 6" : undefined} className={onlyBlocked ? "text-amber-500" : "text-accent"} opacity={0.85} />
+              <g transform={`translate(${x} ${y})`}>
+                <rect x={-64} y={-15} width={128} height={30} rx={15} fill="rgb(var(--panel))" stroke="currentColor" className={onlyBlocked ? "text-amber-500" : "text-accent"} />
+                <text x={-8} y={4} textAnchor="middle" className="fill-foreground text-[12px] font-semibold">{g.name.length > 14 ? g.name.slice(0, 13) + "\u2026" : g.name}</text>
+                <text x={50} y={4} textAnchor="end" className={`text-[11px] font-semibold tabular-nums ${onlyBlocked ? "fill-amber-600" : "fill-accent"}`}>{g.count}</text>
+                {g.blocked > 0 && !onlyBlocked && (
+                  <text x={0} y={31} textAnchor="middle" className="fill-amber-600 text-[11px] font-semibold">{g.blocked} blocked</text>
+                )}
+              </g>
+            </g>
+          );
+        })}
+        <circle cx={cx} cy={cy} r={34} className="fill-accent" />
+        <text x={cx} y={cy + 4} textAnchor="middle" className="fill-on-accent text-[12px] font-bold">DocuRAG</text>
+        {!all.length && (
+          <text x={cx} y={cy + 100} textAnchor="middle" className="fill-muted-foreground text-[12px]">{summary}</text>
+        )}
+      </svg>
+      {all.length > 0 && (
+        <p className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+          <span className="flex items-center gap-1.5"><span className="h-0.5 w-5 rounded bg-accent" /> allowed</span>
+          {all.some((g) => g.blocked) && <span className="flex items-center gap-1.5"><span className="h-0.5 w-5 rounded border-t-2 border-dashed border-amber-500" /> blocked</span>}
+          <span>Thicker links: more connections.</span>
+          {more > 0 && <span>{more} more in the list below.</span>}
+        </p>
+      )}
+      <ul className="sr-only">
+        {all.map((g) => (
+          <li key={g.name}>{`${g.name}: ${g.count} connection${g.count === 1 ? "" : "s"}${g.blocked ? `, ${g.blocked} blocked` : ""}`}</li>
+        ))}
+      </ul>
+    </figure>
+  );
+}
+
 export function NetworkCard() {
   const { state, error } = useNetwork();
   const [now, setNow] = useState<number | null>(null);          // set after mounting: the build pre-renders this page
@@ -540,6 +623,8 @@ export function NetworkCard() {
           </div>
         ))}
       </div>
+
+      <NetworkMap state={state} />
 
       <div className="flex flex-col gap-2">
         <p className="text-sm font-semibold">Right now, as the operating system reports it</p>

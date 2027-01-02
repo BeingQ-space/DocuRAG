@@ -17,7 +17,7 @@
 DocuRAG: private, cited answers from your own documents.
 
 Importing the package first turns off the usage telemetry that some libraries
-send by default (Chroma, Hugging Face, Gradio), before any of them is loaded
+send by default (Chroma, Hugging Face), before any of them is loaded
 (a value you set yourself in the environment is kept), then puts the network
 guard in place, which refuses outside connections when internet access is off.
 """
@@ -28,7 +28,6 @@ import os
 for _name, _value in (
     ("ANONYMIZED_TELEMETRY", "False"),      # Chroma
     ("HF_HUB_DISABLE_TELEMETRY", "1"),      # Hugging Face downloads
-    ("GRADIO_ANALYTICS_ENABLED", "False"),  # Gradio
     ("DO_NOT_TRACK", "1"),                  # libraries that follow the common opt-out
 ):
     os.environ.setdefault(_name, _value)

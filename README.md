@@ -45,13 +45,12 @@ Language models don't know what's in your private documents, and when they don't
 - **Conversations with memory.** Follow-up questions understand earlier turns. Edit a question or retry an answer to get a new version (arrows flip between them), and search across all chats.
 - **Bring your own files.** Upload or drag and drop PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown files (cited by line and section), web pages, and Word files (cited by section and paragraph). Scanned pages and images are read with OCR that runs entirely offline, two-column pages in reading order. Copy-protected PDFs open normally; password-protected ones unlock with their password, which is used once and never stored. Password-protect any file yourself: download an encrypted copy, or protect the stored file (images become PDFs). A SHA-256 manifest skips unchanged files, and re-indexing a changed file replaces its old passages instead of duplicating them. Filter and sort your library by type, status, OCR, protection, size, or date.
 - **Look inside the index.** Browse stored chunks and test retrieval with distance scores.
-- **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made.
+- **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made. Filter the chat-based cards by time, model, mode, or chat; sort the tables; hide cards you don't need; and see a map of where DocuRAG connected this session.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
 - **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer. Hover the model in the header to see its status: whether a local model is awake (loaded, with its memory and GPU share) or asleep, put it to sleep to free the memory, wake it ahead of a question, or keep it awake longer. Settings > Models & keys manages local models (wake, sleep, remove, download one sized for your Mac or from a link, or drop in a GGUF file you already have) and cloud API keys, kept in the macOS Keychain, with show, copy, check, replace, and remove; new chats can start with a model of your choice.
 - **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. An Internet access switch turns off every outside connection, and a live Network view shows each one that happens, down to exactly what was sent. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md). The Online or Offline button in the header summarizes it at a glance.
 - **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse. Your own instructions to the model (tone, length, language, audience), added to DocuRAG's or replacing them for Sourced answers.
 - **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default, in your choice of time zone and format), an activity chart (off by default), system details, message times, and document names in charts. A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
-- **Extras.** Live progress while answering (waking a sleeping model, searching, reranking, writing), built step by step in the Trace tab too. Timestamps on hover, a message box that grows as you type, copy or download chats as Markdown, text, or PDF, a stop button, a REST API with interactive docs, and the original Gradio interface.
 
 ## How it works
 
@@ -64,10 +63,10 @@ Every answer can be traced back through this flow: the Trace panel shows each st
 ## Architecture
 
 <p align="center">
-  <img src="docs/media/architecture.svg" alt="Web app and Gradio UI talk to the engine; the engine uses Chroma, your PDFs, local embeddings, and a local or optional cloud model" width="900">
+  <img src="docs/media/architecture.svg" alt="The web app talks to the engine through the API server; the engine uses Chroma, your PDFs, local embeddings, and a local or optional cloud model" width="900">
 </p>
 
-The engine (`docurag/core`) has no web code: the FastAPI server and the Gradio UI are thin layers over the same functions.
+The engine (`docurag/core`) has no web code: the FastAPI server is a thin layer over its functions, and the web app talks to that.
 
 ## In the terminal
 
@@ -182,9 +181,7 @@ Then add PDFs or images on the Documents page, or put them in `pdf_db/` and clic
 ### Other ways to run it
 | | Command | Opens |
 |---|---|---|
-| Gradio UI | `uv run python app.py` | http://127.0.0.1:7860 |
-| Gradio UI with demo PDFs | `DEMO_MODE=1 uv run python app.py` | http://127.0.0.1:7860 |
-| Docker (API + Gradio) | `docker compose up --build` | :8000 and :7860 |
+| Docker (API) | `docker compose up --build` | :8000 |
 | One question from the CLI | `QUERY="What is PHI?" uv run python -m docurag.core.pipeline` | prints retrieval and a cited answer |
 
 With Docker running, the web app from `npm run dev` works against it as usual.
@@ -207,8 +204,6 @@ Everything is optional except a model: either an API key or Ollama.
 | `RETRIEVAL`, `RERANKER`, `RETRIEVAL_CANDIDATES` | Search: `hybrid` (meaning and keywords, merged by rank fusion; the default) or `dense` (meaning only); an optional local reranker, `BAAI/bge-reranker-base` for the best ranking or `jinaai/jina-reranker-v1-tiny-en` for speed; candidates gathered before merging or reranking (default 20). |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `CHUNK_HEADERS` | How PDFs are split: `lines` or `sentences`, characters per chunk, overlap, and `1` to start each chunk with its document and page. Defaults: `sentences`, 500, 50, off (the best setting in the chunking sweep). Changing them rebuilds the index automatically. |
 | `OCR`, `OCR_MIN_CHARS` | `auto` (default) reads images, and PDF pages with fewer than `OCR_MIN_CHARS` (40) characters of text, with offline OCR; `off` skips them. Rebuild the index after changing. |
-| `DEMO_MODE=1` | Gradio UI seeds and indexes the PDFs in `demo_docs/` |
-| `GRADIO_HOST`, `GRADIO_PORT` | Where the Gradio UI listens |
 | `NEXT_PUBLIC_API_URL` | Web app only: API address, default `http://localhost:8000` |
 
 See `.env.example` for the full annotated list, including telemetry switches.
@@ -252,8 +247,6 @@ DocuRAG/
 │   ├── api/
 │   │   └── server.py           FastAPI server (runs as docurag.api:app)
 │   ├── evaluation/             scores retrieval and answers; compares chunking (sweep), embeddings and search (compare)
-│   └── gradio_ui/
-│       └── interface.py        the original Gradio interface
 ├── frontend/                   Next.js web app
 │   └── src/
 │       ├── app/                pages: chat, documents, database, insights, settings
@@ -264,8 +257,7 @@ DocuRAG/
 │   ├── media/                  diagrams, screenshots, demo GIFs
 │   └── demo.tape               VHS script for the terminal demo
 ├── demo_docs/                  sample PDFs for DEMO_MODE, credited in SOURCES.md
-├── app.py                      launches the Gradio UI
-├── Dockerfile                  one image: API or Gradio UI
+├── Dockerfile                  one image: the API
 ├── docker-compose.yml          runs both, with persistent volumes
 ├── pyproject.toml, uv.lock     dependencies (uv)
 ├── PRIVACY.md                  what's stored, what can leave your machine, how to check
@@ -293,7 +285,7 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
   </tr>
   <tr>
     <td><b>Interfaces</b></td>
-    <td><img alt="Next.js" src="https://img.shields.io/badge/Next.js-000000?style=flat-square&logo=nextdotjs&logoColor=white"> <img alt="React" src="https://img.shields.io/badge/React-087EA4?style=flat-square&logo=react&logoColor=white"> <img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind%20CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white"> <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white"> <img alt="Gradio" src="https://img.shields.io/badge/Gradio-F97316?style=flat-square&logo=gradio&logoColor=white"></td>
+    <td><img alt="Next.js" src="https://img.shields.io/badge/Next.js-000000?style=flat-square&logo=nextdotjs&logoColor=white"> <img alt="React" src="https://img.shields.io/badge/React-087EA4?style=flat-square&logo=react&logoColor=white"> <img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind%20CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white"> <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white"></td>
   </tr>
   <tr>
     <td><b>Models</b></td>
@@ -313,7 +305,7 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 - **Chats live in one browser.** They're saved in the browser's local storage (about 5 MB) and aren't synced; use Settings to export a backup or move them to another browser.
 - **Stop is client-side.** It cancels the request in the browser, but the server finishes generating that answer in the background.
 - **Uploads index inside the request.** Large PDFs can take a while, with no progress bar.
-- **Docker covers the API and Gradio, not the web app,** and using an Ollama server on the host from inside a container needs network setup that hasn't been tested yet.
+- **Docker covers the API, not the web app,** and using an Ollama server on the host from inside a container needs network setup that hasn't been tested yet.
 - **PDFs and images only.** Other formats (DOCX, HTML, plain text) aren't ingested. OCR reads printed text well but can stumble on handwriting, poor scans, and complex tables, and it's slow on large scanned documents.
 - **Password-protected PDFs need their password again after a rebuild,** because the password is never stored.
 - **Protecting a stored file protects the file, not the index.** Text that was already indexed stays searchable and unencrypted in the index, and DocuRAG keeps no unprotected copy of the file, so keep your own original if you might forget the password.

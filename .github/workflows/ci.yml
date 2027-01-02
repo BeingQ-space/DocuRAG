@@ -28,7 +28,7 @@ jobs:
         run: uv run ruff check .
 
       - name: Import check
-        run: uv run python -c "import docurag.api, docurag.core.agent, docurag.core.cache, docurag.core.library, docurag.core.pipeline, docurag.core.stats, docurag.gradio_ui, docurag.evaluation.runner, docurag.evaluation.sweep"
+        run: uv run python -c "import docurag.api, docurag.core.agent, docurag.core.cache, docurag.core.library, docurag.core.pipeline, docurag.core.stats, docurag.evaluation.runner, docurag.evaluation.sweep"
 
       - name: Validate evaluation set
         run: uv run python -m docurag.evaluation --check
