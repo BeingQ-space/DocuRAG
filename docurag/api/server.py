@@ -42,7 +42,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware  # refuse reque
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field  # request/response validation
 
-from ..core import access, agent, cache, export, keys, library, models, network, protect, stats, viewer
+from ..core import access, agent, cache, export, keys, library, metadata, models, network, protect, stats, viewer
 from ..core import pipeline as rag
 
 
@@ -199,6 +199,7 @@ class ExportMessage(BaseModel):
     model: Optional[str] = None     # the model that answered, as shown in the chat
     freeform: bool = False          # answered in Freeform mode
     when: Optional[str] = Field(None, max_length=80) # when it was sent, already written as the user's settings say
+    files: List[str] = Field([], max_length=50)      # files added from the chat just before a question
 
 
 # CLASS 13
@@ -627,7 +628,8 @@ def get_stats():
 
 # FUNCTION 14
 @app.post("/documents")
-def upload_documents(files: List[UploadFile] = File(...)):
+def upload_documents(files: List[UploadFile] = File(...),
+                     strip_metadata: bool = Query(False, description="Remove metadata from each file before it's indexed")):
     """
     Saves uploaded PDFs into the PDF folder and indexes them right away.
 
@@ -635,11 +637,12 @@ def upload_documents(files: List[UploadFile] = File(...)):
         files: One or more PDFs, sent as the multipart form field "files".
 
     Returns:
-        Per-file results (indexed, failed, or rejected with a reason), the
-        number of chunks added, and the updated document list.
+        Per-file results (indexed, failed, or rejected with a reason, and with
+        strip_metadata what was removed), the number of chunks added, and the
+        updated document list.
     """
 
-    results, saved = [], []
+    results, saved, cleaned = [], [], {}
     for f in files:
         name = library.safe_document_name(f.filename)
         if name is None:
@@ -651,6 +654,8 @@ def upload_documents(files: List[UploadFile] = File(...)):
             results.append({"name": name, "status": "rejected", "reason": reason})
         else:
             saved.append(name)
+            if strip_metadata:                        # before indexing, so the index fingerprints the clean file
+                cleaned[name] = metadata.strip(rag.PDF_PATH / name)
 
     try:
         added = rag.add_new_pdfs_if_needed() if saved else 0
@@ -668,6 +673,10 @@ def upload_documents(files: List[UploadFile] = File(...)):
         else:
             hint = "" if rag.ocr_available() else " OCR is off or not installed, so scans and images can't be read."
             results.append({"name": name, "status": "failed", "chunks": 0, "reason": "No text could be read." + hint})
+
+    for r in results:
+        if r["name"] in cleaned:
+            r["metadata"] = {**cleaned[r["name"]], "summary": metadata.describe(cleaned[r["name"]])}
 
     return {"results": results, "chunks_added": added, "files": library.list_documents()}
 

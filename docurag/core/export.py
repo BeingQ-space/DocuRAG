@@ -214,6 +214,12 @@ def chat_pdf(title, messages, exported=None):
         content = m.get("content") or ""
         when = "".join(ch for ch in (m.get("when") or "") if ch in glyphs).strip()
         if role == "user":
+            files = [str(f)[:300] for f in (m.get("files") or [])][:50]
+            if files:
+                pdf.set_font("Plex", "I", 8.5)
+                pdf.set_text_color(*MUTED)
+                pdf.multi_cell(0, 4.6, _inline("Files added: " + ", ".join(files), glyphs), align="L", new_x="LMARGIN", new_y="NEXT")
+                pdf.ln(1)
             _label(pdf, f"You, {when}" if when else "You", ACCENT)
             pdf.set_fill_color(*BOX)
             pdf.multi_cell(0, 5.6, _inline(content, glyphs), markdown=True, fill=True, padding=(2.5, 3), align="L", new_x="LMARGIN", new_y="NEXT")

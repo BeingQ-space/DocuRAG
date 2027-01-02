@@ -74,6 +74,10 @@ You don't have to take this page's word for it:
 - **Watch live.** `nettop -P` in Terminal shows network traffic per app as it happens (press `q` to quit).
 - **Use a firewall.** [LuLu](https://objective-see.org/products/lulu.html), free and open source, asks before any app connects to the internet and can block DocuRAG entirely. With a local model and your models downloaded, DocuRAG should keep working with every connection blocked; if something stops working, that's a bug worth reporting.
 
+## Metadata in the files you add
+
+Files often carry details about their author and origin: a PDF's or Word file's author, software, and dates, and a photo's camera, date taken, and GPS location. With **Settings > Documents & index > Remove metadata when adding files** on, DocuRAG removes these before a file is stored and indexed, and each upload says what was removed. Page contents are never changed; JPEG photos keep their picture data byte for byte (a photo stored sideways is turned upright and saved once, since its orientation tag goes too); password-protected PDFs are left as they are. Text, Markdown, and web pages are stored unchanged. The switch is off by default.
+
 ## Who else can reach your data
 
 - **Other devices on your network can't:** the API and the web app listen on this machine only (`127.0.0.1`), and the API refuses requests addressed to it under any other name.
