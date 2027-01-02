@@ -161,6 +161,7 @@ class AskResponse(BaseModel):
     planner_reply: Optional[str] = None # the routing planner's raw reply, for transparency
     instructions: Optional[str] = None # "default", "added", or "replaced"
     timings: Optional[Dict[str, int]] = None # milliseconds per stage: route, rewrite, retrieve, generate
+    notes: List[str] = Field(default_factory=list) # what DocuRAG corrected along the way (shown in the Trace)
 
 
 

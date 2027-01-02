@@ -298,6 +298,9 @@ function buildSteps(r: AskResult): Step[] {
       });
     }
   }
+  for (const note of r.notes ?? []) {
+    steps.push({ kind: "limit", title: "Corrected along the way", detail: note, warn: true });
+  }
   const final = r.trace.find((s) => s.type === "final_answer");
   const tokens = r.meta.inputTokens !== null || r.meta.outputTokens !== null
     ? `${(r.meta.inputTokens ?? 0).toLocaleString()} in, ${(r.meta.outputTokens ?? 0).toLocaleString()} out tokens`
@@ -325,7 +328,7 @@ function buildSteps(r: AskResult): Step[] {
 }
 
 const STAGE_KIND: Record<string, StepKind> = {
-  wake: "wake", route: "route", reply: "answer", rewrite: "memory", search: "search", rerank: "search", decide: "route", write: "answer",
+  wake: "wake", route: "route", reply: "answer", reroute: "route", rewrite: "memory", search: "search", rerank: "search", decide: "route", write: "answer",
 };
 
 // The Trace while an answer is being made: each stage as it happens, the current one pulsing.

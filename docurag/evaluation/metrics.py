@@ -18,7 +18,7 @@ Scoring functions for the evaluation set: no model and no index needed, so
 they're fast and fully testable. The citation check mirrors the web app's
 (frontend/src/components/citation-check.ts) so both report the same thing.
 
-P.S. File contains 3 sections and 11 functions.
+P.S. File contains 3 sections and 12 functions.
 """
 
 
@@ -215,6 +215,31 @@ def cited_sentences(answer):
 
 
 # FUNCTION 9
+def uncited_statements(answer):
+    """
+    Substantive statements with no citation at all (they may come from the
+    model's own training rather than the documents). Same rules as the web app:
+    questions, first-person offers, and sentences about the sources don't count,
+    and neither do short lines (fewer than 6 key words).
+
+    Args:
+        answer: The model's answer.
+
+    Returns:
+        The uncited statements, in order.
+    """
+
+    def meta(sentence):
+        return (sentence.endswith("?")
+                or re.match(r"^(i|i'm|i’m|i'll|i’ll|let me|if you|would you|feel free|here is|here are|here's|here’s)\b",
+                            sentence, re.IGNORECASE)
+                or re.search(r"\b(context|documents?|passages?|sources?|pdfs?)\b", sentence, re.IGNORECASE))
+
+    return [s for s, indexes in cited_sentences(answer)
+            if not indexes and not meta(s) and len(key_words(s)) >= 6]
+
+
+# FUNCTION 10
 def check_citations(answer, passages):
     """
     Judges each cited sentence against the union of the passages it cites: the
@@ -245,7 +270,7 @@ def check_citations(answer, passages):
 
 ########################################################################
 # ___ SECTION 3: RETRIEVAL ___
-# FUNCTION 10
+# FUNCTION 11
 def gold_match(source, page, gold):
     """
     Whether a retrieved passage comes from one of the expected pages.
@@ -268,7 +293,7 @@ def gold_match(source, page, gold):
     return any(normalize_source(g["source"]) == s and page in g["pages"] for g in gold)
 
 
-# FUNCTION 11
+# FUNCTION 12
 def first_gold_rank(retrieved, gold):
     """
     The 1-based rank of the first retrieved passage from an expected page.

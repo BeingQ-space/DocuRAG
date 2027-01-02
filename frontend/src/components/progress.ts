@@ -24,6 +24,8 @@ export function stepLabel(s: ProgressStep, model: string): string {
       return done ? (d.route === "chat" ? "Small talk: no search needed" : "Reading done: it needs your files") : "Reading your question";
     case "reply":
       return done ? "Replied" : "Replying";
+    case "reroute":
+      return done ? "That reply stated facts, so searching your files instead" : "Checking the reply for facts it would need your files for";
     case "rewrite":
       return done ? `Folded in the conversation: "${String(d.query ?? "")}"` : "Folding in the conversation";
     case "search": {

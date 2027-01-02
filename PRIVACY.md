@@ -24,7 +24,7 @@ DocuRAG answers questions from your own documents on your own machine. This page
 | API keys | The macOS Keychain, if saved in Settings > Models & keys; otherwise `.env` in the project folder | Shown as the last four characters; the whole key only when you ask to see or copy it (it hides again after 30 seconds, and is never logged). Remove a key there, from the Keychain or from `.env` (its line is deleted, not commented out). `.env` is ignored by Git, so it's never committed |
 | Your Internet access choice | `.docurag/network.json` | Just the on or off setting; the connection log is kept in memory only |
 | Models you add from a file | Ollama's folder (`~/.ollama/models`) | A file you drop or choose goes only to DocuRAG's own server on this Mac (browsers can't share a file's location), is written briefly next to Ollama's models, and is deleted once Ollama has its copy. Nothing leaves your Mac |
-| Downloaded models | fastembed's folder in your system's temporary folder; Ollama's in `~/.ollama` | Settings > Storage & cache shows and removes DocuRAG's |
+| Downloaded models | `~/.cache/docurag/models` (or `FASTEMBED_CACHE_PATH`) for embedding and reranker models; Ollama's in `~/.ollama` | Settings > Storage & cache shows and removes DocuRAG's |
 | Evaluation reports | `evals/results/` | Questions, scores, and the commit; no dates |
 | Exports you make | Where you save them | Chat transcripts and PDFs carry no dates, in their text or their file metadata |
 

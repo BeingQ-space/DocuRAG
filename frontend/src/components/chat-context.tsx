@@ -68,6 +68,7 @@ export type AskResult = {
   citationCheck: CitationCheck[];
   plannerReply?: string | null; // the routing planner's raw reply (single-pass with routing)
   timings?: Record<string, number> | null; // milliseconds per stage: route, rewrite, retrieve, generate
+  notes?: string[]; // what DocuRAG corrected along the way (a rerouted reply, a rewrite thrown out)
 };
 
 export type HistoryTurn = { question: string; answer: string; freeform: boolean };
@@ -886,7 +887,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           meta,
           unknownCitations: cited.filter((n) => !citations.some((x) => x.index === n)),
           citationCheck,
-          uncited: meta.route === "chat" || meta.freeform ? [] : uncitedStatements(data.answer),
+          uncited: meta.freeform ? [] : uncitedStatements(data.answer), // replies without a search too: they shouldn't state facts
         },
         {
           question,
@@ -903,6 +904,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           plannerReply: data.planner_reply ?? null,
           instructions: data.instructions ?? null,
           timings: data.timings ?? null,
+          notes: Array.isArray(data.notes) ? data.notes.filter((n: unknown): n is string => typeof n === "string") : [],
         }
       );
     } catch (e) {

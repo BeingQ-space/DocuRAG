@@ -65,9 +65,9 @@ def _short(path: Path) -> str:
 
 # FUNCTION 3
 def _fastembed_root():
-    """fastembed's download folder (system temp folder, or FASTEMBED_CACHE_PATH)."""
+    """The folder DocuRAG downloads embedding and reranker models into (see rag.models_dir)."""
 
-    return Path(os.getenv("FASTEMBED_CACHE_PATH", Path(tempfile.gettempdir()) / "fastembed_cache"))
+    return rag.MODELS_PATH
 
 
 # FUNCTION 4
@@ -193,8 +193,8 @@ def _other_model_dirs():
 # FUNCTION 11
 def _embedding_dirs():
     """
-    This model's downloaded files: fastembed's cache (system temp folder, or
-    FASTEMBED_CACHE_PATH) and, for the torch backend, the Hugging Face cache.
+    This model's downloaded files: DocuRAG's model folder (rag.MODELS_PATH) and,
+    for the torch backend, the Hugging Face cache.
     Only folders for DocuRAG's embedding model; other models are left alone.
 
     Returns:
