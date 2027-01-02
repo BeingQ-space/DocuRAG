@@ -45,15 +45,17 @@ export function keyWords(text: string): Set<string> {
 
 // Splits an answer into sentences with the [n] markers each one carries (possibly none).
 // A marker opening a sentence ("... info. [1] It ...") belongs to the one before.
-export function citedSentences(answer: string): { sentence: string; indexes: number[] }[] {
+type Unit = { sentence: string; indexes: number[]; line: number };
+
+// The same split, also saying which line (paragraph or list item) each sentence is on.
+function sentencesWithLines(answer: string): Unit[] {
   const units = answer
     .split(/\n+/)
-    .flatMap((line) => line.split(/(?<=[.!?])\s+/))
-    .map((u) => u.trim())
-    .filter(Boolean);
+    .flatMap((line, n) => line.split(/(?<=[.!?])\s+/).map((u) => ({ text: u.trim(), line: n })))
+    .filter((u) => u.text);
 
-  const out: { sentence: string; indexes: number[] }[] = [];
-  for (const unit of units) {
+  const out: Unit[] = [];
+  for (const { text: unit, line } of units) {
     let rest = unit;
     const lead = unit.match(/^((?:\[\d+\]\s*)+)(.*)$/);
     if (lead && out.length > 0) {
@@ -68,9 +70,13 @@ export function citedSentences(answer: string): { sentence: string; indexes: num
       .replace(/\*\*/g, "") // bold markers left inside ("Exclusion Limits:** There are...")
       .replace(/\s+/g, " ")
       .trim();
-    out.push({ sentence, indexes });
+    out.push({ sentence, indexes, line });
   }
   return out.filter((s) => s.sentence.length > 0);
+}
+
+export function citedSentences(answer: string): { sentence: string; indexes: number[] }[] {
+  return sentencesWithLines(answer).map(({ sentence, indexes }) => ({ sentence, indexes }));
 }
 
 // Checks each cited sentence against the union of the passages it cites.
@@ -101,9 +107,23 @@ function isMeta(sentence: string): boolean {
 }
 
 // Substantive statements with no citation at all: they may come from the
-// model's own training rather than the user's documents.
-export function uncitedStatements(answer: string): string[] {
-  return citedSentences(answer)
-    .filter((s) => s.indexes.length === 0 && !isMeta(s.sentence) && keyWords(s.sentence).size >= MIN_UNCITED_KEY_WORDS)
+// model's own training rather than the user's documents. A statement right
+// next to a cited one, in the same paragraph or list item, counts as covered
+// when enough of its key words are in that neighbor's passages: models often
+// put one citation after two sentences ("A. B [1].").
+export function uncitedStatements(answer: string, passages: { index: number; text: string }[] = []): string[] {
+  const units = sentencesWithLines(answer);
+  const byIndex = new Map(passages.map((p) => [p.index, keyWords(p.text)]));
+  const covered = (i: number) => {
+    const words = keyWords(units[i].sentence);
+    return [i - 1, i + 1].some((j) => {
+      const n = units[j];
+      if (!n || n.line !== units[i].line || n.indexes.length === 0) return false;
+      const pool = new Set(n.indexes.flatMap((k) => [...(byIndex.get(k) ?? [])]));
+      return pool.size > 0 && [...words].filter((w) => pool.has(w)).length / words.size >= SUPPORT_THRESHOLD;
+    });
+  };
+  return units
+    .filter((s, i) => s.indexes.length === 0 && !isMeta(s.sentence) && keyWords(s.sentence).size >= MIN_UNCITED_KEY_WORDS && !covered(i))
     .map((s) => s.sentence);
 }

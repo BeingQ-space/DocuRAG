@@ -936,7 +936,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           meta,
           unknownCitations: cited.filter((n) => !citations.some((x) => x.index === n)),
           citationCheck,
-          uncited: meta.freeform ? [] : uncitedStatements(data.answer), // replies without a search too: they shouldn't state facts
+          uncited: meta.freeform ? [] : uncitedStatements(data.answer, data.passages ?? []), // replies without a search too: they shouldn't state facts
         },
         {
           question,

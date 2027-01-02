@@ -115,7 +115,7 @@ export function traceCopy(r: AskResult, prefs: Settings): string {
   steps.push(`Answer${took(t.generate_ms ?? final?.ms ?? null)}${tokens}`);
   if (r.mode !== "freeform") {
     const weak = r.citationCheck.filter((c) => !c.supported).length;
-    const uncited = uncitedStatements(r.answer).length;
+    const uncited = uncitedStatements(r.answer, r.passages).length;
     const facts = [
       r.citationCheck.length === 0 ? "nothing cited to check" : weak ? `${weak} of ${r.citationCheck.length} cited sentences may not be supported` : `all ${r.citationCheck.length} cited sentences supported`,
       uncited ? `${plural(uncited, "statement")} uncited` : null,

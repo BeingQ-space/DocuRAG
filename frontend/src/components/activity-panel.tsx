@@ -8,6 +8,7 @@ import { Icon } from "./icons";
 import { PROVIDER_LABEL, scopeLabel, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
 import { CopyButton } from "./copy-button";
 import { traceCopy } from "./copy-text";
+import { PageViewer, type ViewTarget } from "./page-viewer";
 import { useTicker } from "./live-progress";
 import { stepLabel } from "./progress";
 import { fullLocation, shortLocation } from "./location";
@@ -394,6 +395,7 @@ function CitationsTab({ result, highlight }: { result: AskResult | null; highlig
 }
 
 function CitationsList({ result, highlight }: { result: AskResult; highlight: { index: number; nonce: number } | null }) {
+  const [viewing, setViewing] = useState<ViewTarget | null>(null);
   const [citedOnly, setCitedOnly] = useState(false);
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const [open, setOpen] = useState<Set<number>>(() => new Set(highlight ? [highlight.index] : []));
@@ -522,7 +524,17 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
                           {p.found_by && `Found by ${p.found_by === "both" ? "keyword and meaning" : p.found_by === "keywords" ? "keyword" : "meaning"} search.`}
                         </p>
                       )}
-                      {isOpen && <p className="whitespace-pre-wrap px-2 pb-2.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">{p.text}</p>}
+                      {isOpen && <p className="whitespace-pre-wrap px-2 pb-1 pt-0.5 text-xs leading-relaxed text-muted-foreground">{p.text}</p>}
+                      {isOpen && (
+                        <button
+                          type="button"
+                          onClick={() => setViewing({ source: p.source, page: p.page, text: p.text, location: fullLocation(p) })}
+                          className="mx-2 mb-2.5 flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent"
+                        >
+                          <Icon name="eye" size={13} />
+                          {/\.(pdf|png|jpe?g|tiff?|webp|bmp)$/i.test(p.source) ? "View the page" : "View it in the file"}
+                        </button>
+                      )}
                     </li>
                   );
                 })}
@@ -531,6 +543,7 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
           </section>
         );
       })}
+      {viewing && <PageViewer target={viewing} onClose={() => setViewing(null)} />}
     </div>
   );
 }

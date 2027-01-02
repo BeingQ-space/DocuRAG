@@ -37,9 +37,9 @@ Language models don't know what's in your private documents, and when they don't
 </table>
 
 ## Features
-- **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages. Click any marker or source chip to open that passage, highlighted, even for earlier answers.
+- **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages. Click any marker or source chip to open that passage, highlighted, even for earlier answers, then **view the page itself**: the PDF page as it looks, with the passage marked on it (or the text around it, for text, Markdown, web, and Word files).
 - **Answers you can read as they're written.** Words appear as the model writes them, with the live steps above them, and **Stop** ends the work on the server, not only in the browser. Turn it off in Settings > Answers to wait for the finished answer instead.
-- **A citation check on every answer.** Claims whose cited passage shares few of their key words are flagged, and so are factual statements with no citation at all.
+- **A citation check on every answer.** Claims whose cited passage shares few of their key words are flagged, and so are factual statements with no citation at all, unless the citation right next to them, in the same paragraph, covers them too (models often cite two sentences at once).
 - **Small talk stays small.** A quick routing step answers greetings and questions about the conversation without searching your documents. Small local models get a constrained output format so they route reliably too, and if a reply without a search states facts anyway, it's set aside and your documents are searched instead. Follow-up questions are rewritten into a search query the same careful way, and a rewrite that comes back as an answer is thrown out.
 - **Two ways to answer.** Single-pass retrieves a fixed number of passages. Agentic mode lets the model decide whether, what, and how often to search, with every step in a trace.
 - **Sourced or Freeform, per chat.** Sourced answers come only from your files, with citations. Switch a chat to Freeform to ask the model directly, from its own knowledge; Freeform answers are clearly labeled, never cited, and never passed off as coming from your files.
@@ -132,7 +132,7 @@ Search by meaning and keywords became the default after the retrieval comparison
 
 Keyword search ranks answers higher at almost no cost. The larger reranker finds the most answers, but adds about 1.8 s per question on a laptop CPU and needs about 1.1 GB, so it stays optional (`RERANKER` in `.env`).
 
-To compare embedding models and search modes the same way, `uv run python -m docurag.evaluation.compare` builds a temporary index per embedding model and scores search by meaning, by meaning and keywords, and with each reranker, including the questions that hinge on exact terms, in `evals/results/compare-latest.md`. The first run downloads the models (about 3 GB in all, so check your free space); a model that won't fit is skipped and the report covers whatever finished. Settings > Storage & cache can remove the ones you don't keep. EmbeddingGemma currently fails to load in fastembed's download layout with the onnxruntime DocuRAG uses (its weights sit in a separate file that onnxruntime refuses to follow), so the comparison records it as failed and moves on.
+To compare embedding models and search modes the same way, `uv run python -m docurag.evaluation.compare` builds a temporary index per embedding model and scores search by meaning, by meaning and keywords, and with each reranker, including the questions that hinge on exact terms, in `evals/results/compare-latest.md`. The first run downloads the models (about 3 GB in all, so check your free space); a model that won't fit is skipped and the report covers whatever finished. Settings > Storage & cache can remove the ones you don't keep. Models whose weights sit in a separate file, like EmbeddingGemma, load too: the download cache links those files into different folders, which onnxruntime refuses, so DocuRAG turns the links into hard links in the model's own folder the first time (no extra disk space).
 
 Questions whose documents aren't indexed are skipped and reported. See [evals/README.md](evals/README.md) to add questions.
 
@@ -244,6 +244,7 @@ curl -s localhost:8000/documents -H "X-DocuRAG-Key: $(cat .docurag/api-key)"
 | `GET` | `/stats` | System, model, and index statistics |
 | `GET` | `/cache` | What DocuRAG caches (model files, models in memory, old reports), with sizes |
 | `POST` | `/cache/clear` | Clear the chosen caches |
+| `POST` | `/documents/{name}/view` | Where a cited passage came from: a PDF page as a picture with the passage marked, or the text around it |
 | `PUT`, `DELETE` | `/network/rules/{destination}` | Allow or block a destination and everything under it, or remove its rule |
 | `GET` | `/network/local` | This machine's addresses and DNS servers, read locally |
 | `POST` | `/network/public-ip` | Your public address, from api.ipify.org, only when asked |
