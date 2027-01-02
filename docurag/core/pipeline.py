@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 2 classes, 61 functions, and one main.
+P.S. File contains 5 sections, 3 classes, 65 functions, and one main.
 """
 
 
@@ -149,6 +149,8 @@ RETRIEVAL_CANDIDATES = int(os.environ.get("RETRIEVAL_CANDIDATES", 20)) # passage
 _KEYWORD_INDEX = {"key": None, "index": None}               # rebuilt when the stored chunks change
 _RERANKERS = {}                                             # model name -> loaded cross-encoder
 _PROGRESS = contextvars.ContextVar("docurag_progress", default=None)   # listener for report()
+_STREAM_TEXT = contextvars.ContextVar("docurag_stream_text", default=False) # send the answer as it's written
+_SOURCES = contextvars.ContextVar("docurag_sources", default=None) # ask within these documents only
 
 ROUTE_SCHEMA = { # the planner's forced reply shape (see plan_message)
     "title": "route_message",
@@ -839,7 +841,7 @@ that the their there these this to was what when where which who why will with y
 
 
 # FUNCTION 21
-def keyword_search(query, n):
+def keyword_search(query, n, sources=None):
     """
     Keyword (BM25) search over every stored chunk. The index is rebuilt only
     when the set of stored chunks changes.
@@ -847,6 +849,9 @@ def keyword_search(query, n):
     Args:
         query: The question.
         n: How many chunks to return.
+        sources: Document names to search within, or None for the whole library.
+            Chunks from other documents are skipped; the word statistics still
+            come from the whole library, which keeps the index reusable.
 
     Returns:
         Up to n chunk Documents, best first, each with metadata["keyword_score"].
@@ -872,8 +877,11 @@ def keyword_search(query, n):
 
     k1, b = 1.5, 0.75
     terms = set(_keyword_tokens(query))
+    within = set(sources) if sources else None
     scored = []
     for i, counts in enumerate(index["counts"]):
+        if within is not None and index["docs"][i].metadata.get("source") not in within:
+            continue
         score = 0.0
         for term in terms:
             tf = counts.get(term, 0)
@@ -947,7 +955,7 @@ def rerank(query, docs, model):
 
 
 # FUNCTION 24
-def retrieve_top_k(query: str, k: int = 5):
+def retrieve_top_k(query: str, k: int = 5, sources=None):
     """
     Finds the k chunks that best match the query: by meaning (embeddings), and
     with RETRIEVAL=hybrid also by keywords (BM25), merged by rank fusion; with a
@@ -956,20 +964,24 @@ def retrieve_top_k(query: str, k: int = 5):
     Args:
         query: The user's question.
         k: No. of chunks to retrieve (default: 5)
+        sources: Document names to search within. None falls back to the chat's
+            own choice (see within()), and no choice means the whole library.
 
     Returns:
         A list of the top-k matching chunk Documents.
     """
 
+    sources = sources if sources is not None else scope()
     hybrid, reranker = RETRIEVAL == "hybrid", RERANKER
     n = max(k, RETRIEVAL_CANDIDATES) if (hybrid or reranker) else k
     vector_db = get_vectordb(build_embeddings())
+    where = {"source": {"$in": list(sources)}} if sources else None
     docs = []
-    for doc, score in vector_db.similarity_search_with_score(query, k=n):
+    for doc, score in vector_db.similarity_search_with_score(query, k=n, filter=where):
         doc.metadata["distance"] = round(float(score), 4) # lower = closer; shown in Trace and Citations
         docs.append(doc)
     if hybrid:
-        docs = fuse_results(docs, keyword_search(query, n))
+        docs = fuse_results(docs, keyword_search(query, n, sources))
     if reranker:
         report("rerank", candidates=len(docs), model=reranker.split("/")[-1])
         t0 = time.perf_counter()
@@ -995,6 +1007,8 @@ def report(stage, state="start", **detail):
     if listener is not None:
         try:
             listener({"stage": stage, "state": state, **detail})
+        except Stopped:
+            raise                                            # the listener asked us to stop: let it through
         except Exception:
             pass                                             # progress never breaks an answer
 
@@ -1011,7 +1025,125 @@ def reporting(listener):
         _PROGRESS.reset(token)
 
 
+# FUNCTION 26a
+@contextlib.contextmanager
+def within(sources):
+    """
+    Inside this block, every search looks only at these documents (a collection,
+    or the files the person picked). An empty list or None means the whole library.
+    """
+
+    token = _SOURCES.set(list(sources) if sources else None)
+    try:
+        yield
+    finally:
+        _SOURCES.reset(token)
+
+
+# FUNCTION 26b
+def scope():
+    """The documents searches are limited to right now, or None for the whole library."""
+
+    return _SOURCES.get()
+
+
+# CLASS 2
+class Stopped(Exception):
+    """The listener asked for the work to end (the person pressed Stop, or closed the page)."""
+
+
 # FUNCTION 27
+@contextlib.contextmanager
+def streaming_text(on=True):
+    """Inside this block, answers are written to the listener piece by piece as the model writes them."""
+
+    token = _STREAM_TEXT.set(bool(on))
+    try:
+        yield
+    finally:
+        _STREAM_TEXT.reset(token)
+
+
+# FUNCTION 28
+def report_text(text="", reset=False):
+    """
+    Sends one piece of the answer, as the model writes it, to whoever is listening.
+
+    Args:
+        text: The piece of text that just arrived.
+        reset: Drop what was shown so far (the text turned out not to be the answer,
+            for example when the agent wrote a little and then searched instead).
+    """
+
+    report("write", "reset" if reset else "delta", text=text)
+
+
+# FUNCTION 29
+def chunk_text(chunk):
+    """
+    The plain text of one streamed piece, exactly as it arrived (no stripping,
+    so spacing between pieces is kept). Thinking and tool-call blocks are skipped.
+
+    Args:
+        chunk: An AIMessageChunk (or anything with .content).
+
+    Returns:
+        The piece's text, possibly empty.
+    """
+
+    content = getattr(chunk, "content", "")
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content or []:
+        if isinstance(block, dict):
+            if block.get("type") in (None, "text"):
+                parts.append(block.get("text") or "")
+        else:
+            parts.append(getattr(block, "text", "") or "")
+
+    return "".join(parts)
+
+
+# FUNCTION 30
+def generate(runnable, payload):
+    """
+    Asks the model once, streaming the answer to the listener when the person
+    asked to see it being written (Settings > Answers), and otherwise in one call.
+
+    The streamed pieces are added back into a single reply, so every caller gets
+    the same message either way, with the provider's own model name and token
+    counts. If streaming fails partway, what was shown is dropped and the call is
+    made again in one piece, so a provider that can't stream still answers.
+
+    Args:
+        runnable: The model, or a prompt chained to it.
+        payload: What to call it with (a dict for a chain, messages for a model).
+
+    Returns:
+        The model's reply (an AIMessage or AIMessageChunk).
+    """
+
+    if not (_STREAM_TEXT.get() and _PROGRESS.get() is not None):
+        return runnable.invoke(payload)
+
+    total = None
+    try:
+        for chunk in runnable.stream(payload):
+            total = chunk if total is None else total + chunk
+            piece = chunk_text(chunk)
+            if piece:
+                report_text(piece)
+    except Stopped:
+        raise                                                # the person pressed Stop
+    except Exception:
+        report_text(reset=True)                              # drop the half-written text
+        return runnable.invoke(payload)
+
+    return runnable.invoke(payload) if total is None else total
+
+
+# FUNCTION 31
 def compose_instructions(default, instructions=None, can_replace=True):
     """
     DocuRAG's instructions for an answer, with the user's own from Settings > Answers.
@@ -1035,7 +1167,7 @@ def compose_instructions(default, instructions=None, can_replace=True):
     return f"{default}\n\nAdditional instructions from the user:\n{text}", "added"
 
 
-# FUNCTION 28
+# FUNCTION 32
 def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta: bool = False,
                           history=None, route: bool = False, instructions=None):
     """
@@ -1104,7 +1236,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
         report("rewrite", "done", ms=timings["rewrite_ms"], query=search_query)
         calls.append(rewrite)
 
-    report("search", query=search_query, hybrid=RETRIEVAL == "hybrid")
+    report("search", query=search_query, hybrid=RETRIEVAL == "hybrid", within=len(scope() or []))
     t0 = time.perf_counter()
     docs = retrieve_top_k(search_query, top_k)
     timings["retrieve_ms"] = _ms_since(t0)
@@ -1124,8 +1256,8 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     chain = prompt | llm
     report("write")
     t0 = time.perf_counter()
-    resp = chain.invoke({"question": query, "context": context,
-                         "history": history_messages(history)})
+    resp = generate(chain, {"question": query, "context": context,
+                            "history": history_messages(history)})
     timings["generate_ms"] = _ms_since(t0)
     report("write", "done", ms=timings["generate_ms"])
 
@@ -1154,7 +1286,7 @@ def answer_with_citations(query: str, top_k: int = 5, llm_kwargs=None, with_meta
     return answer_text, citations, docs
 
 
-# FUNCTION 29
+# FUNCTION 33
 def display_page(metadata):
     """
     Converts a chunk's stored page number into the one a reader sees.
@@ -1174,7 +1306,7 @@ def display_page(metadata):
 
 
 
-# FUNCTION 30
+# FUNCTION 34
 def display_location(metadata):
     """
     Where a chunk is, for a reader: "page 4" in a PDF or image, "line 12" in a
@@ -1192,7 +1324,7 @@ def display_location(metadata):
             return f"\u201c{section}\u201d, {unit} {n}" if section else f"{unit} {n}"
 
     return f"page {display_page(metadata)}"
-# FUNCTION 31
+# FUNCTION 35
 def response_meta(responses):
     """
     Collects what the provider itself reported about one or more model calls,
@@ -1227,7 +1359,7 @@ def response_meta(responses):
     return meta
 
 
-# FUNCTION 32
+# FUNCTION 36
 def history_messages(history):
     """
     Turns earlier (question, answer) pairs into chat messages for the model.
@@ -1254,7 +1386,7 @@ def history_messages(history):
     return msgs
 
 
-# FUNCTION 33
+# FUNCTION 37
 def condense_question(llm, history, question):
     """
     Rewrites a follow-up (e.g. "turn that into bullet points") into a standalone
@@ -1289,7 +1421,7 @@ def condense_question(llm, history, question):
     return (query or question), resp
 
 
-# FUNCTION 34
+# FUNCTION 38
 def remove_chunks(source_name):
     """
     Deletes every chunk that came from one PDF, using a direct PersistentClient
@@ -1318,7 +1450,7 @@ def remove_chunks(source_name):
     return len(ids)
 
 
-# FUNCTION 35
+# FUNCTION 39
 def clean_answer(text):
     """
     Removes context labels a model sometimes copies into its answer, such as
@@ -1335,7 +1467,7 @@ def clean_answer(text):
     return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
 
 
-# FUNCTION 36
+# FUNCTION 40
 def message_text(resp):
     """
     Plain text of a model reply, whether it came as a string or as content blocks.
@@ -1355,7 +1487,7 @@ def message_text(resp):
     return str(content).strip()
 
 
-# FUNCTION 37
+# FUNCTION 41
 def plan_message(llm, history, question):
     """
     Decides in one quick call whether a message needs a document search, and
@@ -1432,7 +1564,7 @@ def plan_message(llm, history, question):
     return "search", (query or question), resp
 
 
-# FUNCTION 38
+# FUNCTION 42
 def chat_reply(llm, history, question):
     """
     Answers a message that needs no document search (small talk, questions
@@ -1453,6 +1585,8 @@ def chat_reply(llm, history, question):
         names = sorted((n for n in load_manifest() if (PDF_PATH / n).exists()), key=str.lower)
     except Exception:
         names = [] # unreadable manifest: just don't list documents
+    if scope():
+        names = [n for n in names if n in set(scope())] # this chat asks within chosen documents only
     if names:
         shown = "; ".join(names[:40]) + (f"; and {len(names) - 40} more" if len(names) > 40 else "")
         library = (f" The user's indexed documents are: {shown}. If asked which documents "
@@ -1460,7 +1594,7 @@ def chat_reply(llm, history, question):
     else:
         library = " No documents are indexed yet; if relevant, suggest adding PDFs on the Documents page."
 
-    return llm.invoke([
+    return generate(llm, [
         SystemMessage(content=(
             "You are DocuRAG, an assistant that answers questions using only the "
             "user's own PDF documents, citing the passages it used. You do not answer "
@@ -1474,7 +1608,7 @@ def chat_reply(llm, history, question):
     ])
 
 
-# FUNCTION 39
+# FUNCTION 43
 def join_soft_breaks(text):
     """
     Rejoins the line breaks a PDF puts at the end of every printed line, so the
@@ -1494,7 +1628,7 @@ def join_soft_breaks(text):
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
-# FUNCTION 40
+# FUNCTION 44
 def chunking_settings():
     """
     The settings an index depends on, as one comparable dict: chunking and the
@@ -1508,7 +1642,7 @@ def chunking_settings():
             "embedding": f"{EMBEDDING_BACKEND.lower()}:{EMBEDDING_MODEL}"}
 
 
-# FUNCTION 41
+# FUNCTION 45
 def load_chunking():
     """
     The chunking settings the index was built with, saved next to the index.
@@ -1523,7 +1657,7 @@ def load_chunking():
         return None
 
 
-# FUNCTION 42
+# FUNCTION 46
 def save_chunking():
     """Records the current chunking settings next to the index."""
 
@@ -1531,7 +1665,7 @@ def save_chunking():
     (CHROMA_PATH / CHUNKING_FILE).write_text(json.dumps(chunking_settings()), encoding="utf-8")
 
 
-# FUNCTION 43
+# FUNCTION 47
 def reset_index():
     """
     Empties the index so the next ingest re-adds every PDF: deletes the Chroma
@@ -1553,7 +1687,7 @@ def reset_index():
     (CHROMA_PATH / CHUNKING_FILE).unlink(missing_ok=True)
 
 
-# FUNCTION 44
+# FUNCTION 48
 def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, history=None, instructions=None):
     """
     Answers from the model's own knowledge (Freeform mode): no search, no
@@ -1572,7 +1706,7 @@ def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, histor
     llm = build_llm(**(llm_kwargs or {}))
     report("write", freeform=True)
     t0 = time.perf_counter()
-    resp = llm.invoke([
+    resp = generate(llm, [
         SystemMessage(content=compose_instructions(FREEFORM_INSTRUCTIONS, instructions, can_replace=False)[0]),
         *history_messages(history),
         HumanMessage(content=query),
@@ -1590,26 +1724,26 @@ def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, histor
     return answer, [], []
 
 
-# CLASS 2
+# CLASS 3
 class PasswordRequired(Exception):
     """A PDF that can't be opened without its password."""
 
 
-# FUNCTION 45
+# FUNCTION 49
 def _now_iso():
     """The current time in UTC, ISO 8601 to the second (stored, never shown unless asked)."""
 
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-# FUNCTION 46
+# FUNCTION 50
 def _ms_since(t0):
     """Milliseconds since a time.perf_counter() reading, rounded."""
 
     return round((time.perf_counter() - t0) * 1000)
 
 
-# FUNCTION 47
+# FUNCTION 51
 def document_files():
     """
     The documents in PDF_PATH: PDFs and supported images, sorted by name.
@@ -1625,14 +1759,14 @@ def document_files():
                   key=lambda p: p.name.lower())
 
 
-# FUNCTION 48
+# FUNCTION 52
 def is_image(path):
     """Whether a file is one of the supported image types (read with OCR)."""
 
     return Path(path).suffix.lower() in IMAGE_EXTENSIONS
 
 
-# FUNCTION 49
+# FUNCTION 53
 def ocr_available():
     """
     Whether OCR can run: OCR isn't turned off and the OCR packages are installed.
@@ -1652,7 +1786,7 @@ def ocr_available():
     return True
 
 
-# FUNCTION 50
+# FUNCTION 54
 def ocr_lines_in_order(boxes, texts, width):
     """
     Puts OCR'd lines in reading order. OCR reads straight across a page, which
@@ -1690,7 +1824,7 @@ def ocr_lines_in_order(boxes, texts, width):
     return ordered
 
 
-# FUNCTION 51
+# FUNCTION 55
 def ocr_image(image):
     """
     Reads the text in an image with the bundled offline OCR models.
@@ -1715,7 +1849,7 @@ def ocr_image(image):
     return "\n".join(ocr_lines_in_order(boxes, texts, image.width))
 
 
-# FUNCTION 52
+# FUNCTION 56
 def pdf_lock_state(path, password=""):
     """
     How a PDF is protected: "none", "open" (encrypted, but opens without a
@@ -1739,14 +1873,14 @@ def pdf_lock_state(path, password=""):
         return "locked"
 
 
-# FUNCTION 53
+# FUNCTION 57
 def is_text(path):
     """Whether a document is a plain text or Markdown file."""
 
     return Path(path).suffix.lower() in TEXT_EXTENSIONS
 
 
-# FUNCTION 54
+# FUNCTION 58
 def read_text(data):
     """
     Decodes a text file's bytes: UTF-16 when it says so (a byte-order mark),
@@ -1765,7 +1899,7 @@ def read_text(data):
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-# FUNCTION 55
+# FUNCTION 59
 def chunk_text_file(doc, separators, keep):
     """
     Splits a text or Markdown file and tags each chunk with the line it starts
@@ -1820,14 +1954,14 @@ def chunk_text_file(doc, separators, keep):
     return chunks
 
 
-# FUNCTION 56
+# FUNCTION 60
 def is_structured(path):
     """Whether a document is a web page (.html) or a Word file (.docx)."""
 
     return Path(path).suffix.lower() in HTML_EXTENSIONS + WORD_EXTENSIONS
 
 
-# FUNCTION 57
+# FUNCTION 61
 def html_to_text(markup):
     """
     A web page's readable text as headings ("# Title") and paragraphs: scripts,
@@ -1900,7 +2034,7 @@ def html_to_text(markup):
     return "\n\n".join(r.blocks)
 
 
-# FUNCTION 58
+# FUNCTION 62
 def docx_to_text(path):
     """
     A Word file's text as headings ("# Title", from Word's heading styles),
@@ -1952,7 +2086,7 @@ def docx_to_text(path):
     return "\n\n".join(blocks)
 
 
-# FUNCTION 59
+# FUNCTION 63
 def load_document(path, password=None):
     """
     Loads one document as pages. PDFs use their text layer; pages with almost no
@@ -2011,7 +2145,7 @@ def load_document(path, password=None):
     return pages
 
 
-# FUNCTION 60
+# FUNCTION 64
 def index_locked_document(name, password):
     """
     Indexes a password-protected PDF with its password. The password is used
@@ -2052,7 +2186,7 @@ def index_locked_document(name, password):
 
 
 # ___ SECTION 5: CLI HELPERS & MAIN ___
-# FUNCTION 61
+# FUNCTION 65
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).

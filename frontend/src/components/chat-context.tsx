@@ -12,6 +12,7 @@ import {
 import { createMemoryStore, createPersistentStore, type SaveStatus } from "./chat-store";
 import { checkCitations, uncitedStatements, type CitationCheck } from "./citation-check";
 import { applyStage, readAnswerStream, StreamError, type ProgressStep } from "./progress";
+import { fetchCollections, type Collection } from "./documents-api";
 
 export type Citation = { index: number; label: string };
 export type Passage = {
@@ -128,7 +129,17 @@ export function findVersion(turn: Turn | null, id: string): Version | null {
   return null;
 }
 
-export type Conversation = { id: string; title: string; root: Turn | null; freeform?: boolean }; // freeform: Freeform mode
+// Which documents a chat asks within: a collection by name, or files picked by
+// hand. No scope (or an empty list of documents) means the whole library.
+export type ChatScope = { collection: string | null; documents: string[] };
+
+export type Conversation = {
+  id: string;
+  title: string;
+  root: Turn | null;
+  freeform?: boolean; // Freeform mode
+  scope?: ChatScope | null; // ask within these documents only
+};
 
 // The flat list the views render: the versions currently shown, top to bottom.
 export type Message =
@@ -164,6 +175,7 @@ type ChatState = {
   lastResult: AskResult | null;
   loading: boolean; // the shown path is waiting for an answer
   progress: ProgressStep[]; // the stages of that answer so far
+  streamed: string; // the answer so far, as the model writes it (empty until it starts)
   busy: boolean; // any chat is waiting (one request at a time)
   newChat: () => void;
   selectChat: (id: string) => void;
@@ -174,6 +186,10 @@ type ChatState = {
   touchSection: (id: string) => void; // note that something in a Settings section was changed
   freeform: boolean; // the open chat is in Freeform mode
   setFreeform: (value: boolean) => void;
+  scope: ChatScope | null; // the documents the open chat asks within
+  setScope: (value: ChatScope | null) => void;
+  collections: Collection[] | null; // null until they've been loaded
+  reloadCollections: () => void;
   importChats: (raw: unknown) => number; // merges a backup; returns chats added, throws if it isn't one
   clearChats: () => void;
   saveStatus: SaveStatus; // whether chats could be saved in the browser
@@ -483,6 +499,7 @@ export type Settings = {
   instructionsText: string;
   defaultModel: Selection | null; // the model new chats start with; null: the one used last
   think: boolean; // let thinking models (e.g. Qwen3.5) think before answering; slower
+  streamText: boolean; // show the answer as it's written, piece by piece
   insightsHidden: string[]; // Insights cards hidden with the Cards menu
 };
 
@@ -525,6 +542,7 @@ const DEFAULT_SETTINGS: Settings = {
   instructionsText: "",
   defaultModel: null,
   think: false,
+  streamText: true,
   insightsHidden: [],
 };
 
@@ -633,6 +651,7 @@ export function reviveSettings(raw: unknown): Settings | null {
         ? { provider: r.defaultModel.provider, model: r.defaultModel.model }
         : null,
     think: bool(r.think, DEFAULT_SETTINGS.think),
+    streamText: bool(r.streamText, DEFAULT_SETTINGS.streamText),
     insightsHidden: Array.isArray(r.insightsHidden) ? r.insightsHidden.filter((x): x is string => typeof x === "string").slice(0, 20) : [],
   };
 }
@@ -646,6 +665,23 @@ const chatStore = createPersistentStore<SavedChats>("docurag.chats.v1", DEFAULT_
 const settingsStore = createPersistentStore<Settings>("docurag.settings.v1", DEFAULT_SETTINGS, {
   revive: reviveSettings,
 });
+
+// A saved scope, ignoring anything that isn't the shape we expect (chats can
+// come from a backup made by another version).
+export function chatScope(chat: Conversation | undefined): ChatScope | null {
+  const scope = chat?.scope;
+  if (!scope || typeof scope !== "object" || !Array.isArray(scope.documents)) return null;
+  const documents = scope.documents.filter((d): d is string => typeof d === "string");
+  if (documents.length === 0) return null;
+  return { collection: typeof scope.collection === "string" ? scope.collection : null, documents };
+}
+
+// How the scope reads on a button or chip.
+export function scopeLabel(scope: ChatScope | null): string {
+  if (!scope) return "All documents";
+  if (scope.collection) return scope.collection;
+  return `${scope.documents.length} document${scope.documents.length === 1 ? "" : "s"}`;
+}
 
 // Unique across reloads, so new ids never collide with saved ones.
 function makeId(prefix: string) {
@@ -674,11 +710,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const { selection, agentic, topK, renderMarkdown, memory } = settings;
   const [pending, setPending] = useState<{ chatId: string; versionId: string } | null>(null);
   const [progress, setProgress] = useState<ProgressStep[]>([]); // stages of the answer being made (not saved)
+  const [streamed, setStreamed] = useState(""); // the answer as it's written (not saved; the result replaces it)
   const [railTab, setRailTab] = useState<RailTab>("Trace");
   const [inspected, setInspected] = useState<Inspected | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [modelsVersion, setModelsVersion] = useState(0); // bump to reload the model list
   const [modelsError, setModelsError] = useState(false);
+  const [collections, setCollections] = useState<Collection[] | null>(null);
+  const [collectionsVersion, setCollectionsVersion] = useState(0); // bump to reload them
   const [focus, setFocus] = useState<Focus | null>(null);
   const nonce = useRef(1);
   const abort = useRef<AbortController | null>(null);
@@ -716,6 +755,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, [modelsVersion]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchCollections()
+      .then((list) => {
+        if (!cancelled) setCollections(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCollections([]); // the API may not be running yet
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [collectionsVersion]);
 
   const active = conversations.find((c) => c.id === activeId) ?? conversations[0];
   const messages = pathMessages(active.root);
@@ -767,9 +820,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   // Sends one question and stores the answer on that exact version, even if
   // the user switches chats or versions while waiting.
-  async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[], freeform: boolean) {
+  async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[], freeform: boolean,
+                     sources: string[] | null = null) {
     setPending({ chatId, versionId });
     setProgress([]);
+    setStreamed("");
     const controller = new AbortController();
     abort.current = controller;
     const started = performance.now();
@@ -789,6 +844,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           history,
           route: settings.smallTalk,
           think: settings.think,
+          stream_text: settings.streamText,
+          ...(sources && sources.length > 0 ? { sources } : {}),
           ...(settings.instructionsMode !== "off" && settings.instructionsText.trim()
             ? { instructions: { mode: settings.instructionsMode, text: settings.instructionsText } }
             : {}),
@@ -802,7 +859,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       // Each stage as it happens, then the answer (the same fields as /ask).
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const data: any = await readAnswerStream(res, (e) => setProgress((steps) => applyStage(steps, e, performance.now())));
+      const data: any = await readAnswerStream(
+        res,
+        (e) => setProgress((steps) => applyStage(steps, e, performance.now())),
+        ({ text, reset }) => setStreamed((shown) => (reset ? "" : shown + text))
+      );
       const cited = citedIndices(data.answer);
       const citations: Citation[] = data.citations ?? [];
       const meta: AnswerMeta = {
@@ -855,6 +916,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     } finally {
       if (abort.current === controller) abort.current = null;
       setPending(null);
+      setStreamed(""); // the stored answer takes over (cleaned up, with its citations)
     }
   }
 
@@ -882,7 +944,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           : c
       )
     );
-    await ask(chatId, versionId, question, history, freeform);
+    await ask(chatId, versionId, question, history, freeform, chatScope(active)?.documents ?? null);
   }
 
   // Saves the edit as a new version of that question and asks it. Earlier
@@ -902,7 +964,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         active: t.versions.length,
       }))
     );
-    await ask(chatId, versionId, question, history, freeform);
+    await ask(chatId, versionId, question, history, freeform, chatScope(active)?.documents ?? null);
   }
 
   // Asks the shown version of a question again, as a new version with the same
@@ -942,6 +1004,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         loading:
           pending?.chatId === active.id && messages.some((m) => m.versionId === pending.versionId),
         progress,
+        streamed,
         busy: pending !== null,
         newChat,
         selectChat: setActiveId,
@@ -954,6 +1017,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           settingsStore.set((s) => (s.recentSections[0] === id ? s : { ...s, recentSections: [id, ...s.recentSections.filter((x) => x !== id)].slice(0, 20) })),
         freeform: !!active.freeform,
         setFreeform: (v) => setConversations((cs) => cs.map((c) => (c.id === active.id ? { ...c, freeform: v } : c))),
+        scope: chatScope(active),
+        setScope: (v) => setConversations((cs) => cs.map((c) => (c.id === active.id ? { ...c, scope: v } : c))),
+        collections,
+        reloadCollections: () => setCollectionsVersion((n) => n + 1),
         importChats,
         clearChats,
         saveStatus,

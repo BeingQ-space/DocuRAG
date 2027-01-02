@@ -38,12 +38,14 @@ Language models don't know what's in your private documents, and when they don't
 
 ## Features
 - **Grounded answers with verifiable citations.** Inline `[n]` markers map to the retrieved passages. Click any marker or source chip to open that passage, highlighted, even for earlier answers.
+- **Answers you can read as they're written.** Words appear as the model writes them, with the live steps above them, and **Stop** ends the work on the server, not only in the browser. Turn it off in Settings > Answers to wait for the finished answer instead.
 - **A citation check on every answer.** Claims whose cited passage shares few of their key words are flagged, and so are factual statements with no citation at all.
 - **Small talk stays small.** A quick routing step answers greetings and questions about DocuRAG itself without searching your documents. Small local models get a constrained output format so they route reliably too.
 - **Two ways to answer.** Single-pass retrieves a fixed number of passages. Agentic mode lets the model decide whether, what, and how often to search, with every step in a trace.
 - **Sourced or Freeform, per chat.** Sourced answers come only from your files, with citations. Switch a chat to Freeform to ask the model directly, from its own knowledge; Freeform answers are clearly labeled, never cited, and never passed off as coming from your files.
 - **Conversations with memory.** Follow-up questions understand earlier turns. Edit a question or retry an answer to get a new version (arrows flip between them), and search across all chats.
 - **Bring your own files.** Upload or drag and drop PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown files (cited by line and section), web pages, and Word files (cited by section and paragraph). Scanned pages and images are read with OCR that runs entirely offline, two-column pages in reading order. Copy-protected PDFs open normally; password-protected ones unlock with their password, which is used once and never stored. Password-protect any file yourself: download an encrypted copy, or protect the stored file (images become PDFs). A SHA-256 manifest skips unchanged files, and re-indexing a changed file replaces its old passages instead of duplicating them. Filter and sort your library by type, status, OCR, protection, size, or date.
+- **Ask within chosen documents.** Group documents into collections on the Documents page, then point a chat at one of them (or at files you tick) from the button beside the message box. Searches, the agent's tool, and the document list the model sees are all limited to that choice; everything else in your library is left out.
 - **Look inside the index.** Browse stored chunks and test retrieval with distance scores.
 - **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made. Filter the chat-based cards by time, model, mode, or chat; sort the tables; hide cards you don't need; and see a map of where DocuRAG connected this session.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
@@ -215,8 +217,11 @@ Interactive docs at **http://localhost:8000/docs** while the API runs.
 |---|---|---|
 | `GET` | `/health` | Up, and whether anything is indexed |
 | `GET` | `/models` | Providers and models available right now |
-| `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge) |
-| `POST` | `/ask/stream` | The same answer, with each stage reported as it happens (server-sent events) |
+| `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge); `"sources": [...]` asks within those documents only |
+| `GET` | `/collections` | The named sets of documents a chat can ask within |
+| `PUT` | `/collections/{name}` | Create a collection, change what's in it, or rename it |
+| `DELETE` | `/collections/{name}` | Remove a collection (the documents stay) |
+| `POST` | `/ask/stream` | The same answer, with each stage and each piece of the answer reported as it happens (server-sent events); `"stream_text": false` waits for the finished answer |
 | `GET` | `/documents` | Every file with its index status (`?with_dates=true` adds added, indexed, and modified times) |
 | `POST` | `/documents` | Upload PDFs or images and index them |
 | `POST` | `/documents/{name}/unlock` | Index a password-protected PDF (the password isn't stored) |
@@ -303,7 +308,7 @@ uv lock && uv export --no-dev --no-group torch --no-hashes --format requirements
 - **The citation check is word overlap, not understanding.** Heavily paraphrased claims can be flagged, and a claim that passes isn't proven correct.
 - **Local model reliability.** Small local models follow citation instructions less reliably than frontier models, and more capable local models demand significant storage and RAM. In the evaluation, both Llama 3.2 (3B) and Qwen3.5 9B stated every expected fact, but Llama cited the expected page for only 16 of 30 questions (Qwen: 27) and answered a question the documents can't answer. For example, on an identical query with identical retrieval, Claude Sonnet ran two searches, refining the query after reviewing the first set of results, and supported every claim with a retrieved passage. Llama 3.2 (3B) searched only once, asked for twice as many passages, and still made three claims with no citation to any retrieved passage. Both models followed the required tool-calling format, but only Claude followed the grounding requirement. The same model needed a constrained output format before it could route small talk reliably.
 - **Chats live in one browser.** They're saved in the browser's local storage (about 5 MB) and aren't synced; use Settings to export a backup or move them to another browser.
-- **Stop is client-side.** It cancels the request in the browser, but the server finishes generating that answer in the background.
+- **Stop needs streaming to be immediate.** With answers streamed (the default), Stop ends the work on the server at the next piece of text. With streaming turned off, the request is dropped in the browser and the server finishes that answer in the background.
 - **Uploads index inside the request.** Large PDFs can take a while, with no progress bar.
 - **Docker covers the API, not the web app,** and using an Ollama server on the host from inside a container needs network setup that hasn't been tested yet.
 - **PDFs and images only.** Other formats (DOCX, HTML, plain text) aren't ingested. OCR reads printed text well but can stumble on handwriting, poor scans, and complex tables, and it's slow on large scanned documents.

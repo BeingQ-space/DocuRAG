@@ -448,6 +448,12 @@ export function Settings() {
               />
             </Row>
             <SwitchRow
+              label="Show the answer as it's written"
+              checked={prefs.streamText}
+              onChange={(v) => setPref("streamText", v)}
+              hint="Words appear as the model writes them, and Stop ends the work on the server. Turn off to wait and see the finished answer at once."
+            />
+            <SwitchRow
               label="Citation-check notes"
               checked={prefs.showCitationNotes}
               onChange={(v) => setPref("showCitationNotes", v)}

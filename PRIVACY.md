@@ -18,6 +18,7 @@ DocuRAG answers questions from your own documents on your own machine. This page
 |---|---|---|
 | Your documents | `pdf_db/` in the project folder | The files you add, as they are |
 | The search index | `chroma_db/` | The text of every passage and its embedding. Treat it like the documents themselves: text can be recovered from it |
+| Your collections | `pdf_db/collections.json` | The names you gave them and which documents are in each; no dates, and nothing about your chats |
 | The manifest | `pdf_db/manifest.json` | File names, fingerprints, and when each was added and indexed; dates are shown only if you turn them on in Settings > Privacy |
 | Chats and settings (including your own instructions) | Your browser's storage, in this browser only | Never sent to the API except the conversation needed for the question you're asking; clearing the browser's site data removes them |
 | API keys | The macOS Keychain, if saved in Settings > Models & keys; otherwise `.env` in the project folder | Shown as the last four characters; the whole key only when you ask to see or copy it (it hides again after 30 seconds, and is never logged). Remove a key there, from the Keychain or from `.env` (its line is deleted, not commented out). `.env` is ignored by Git, so it's never committed |

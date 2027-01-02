@@ -1,13 +1,14 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
-import { scrollWithin } from "./scroll";
+import { nearBottom, scrollWithin } from "./scroll";
 import {
   PROVIDER_LABEL,
   memorySwitches,
   modeSwitches,
   modelLabel,
   modelSwitches,
+  scopeLabel,
   useChat,
   type AnswerMeta,
 } from "./chat-context";
@@ -57,7 +58,7 @@ function Prompt() {
 }
 
 export function TerminalThread() {
-  const { activeId, messages, loading, busy, focus, send, stop, prefs } = useChat();
+  const { activeId, messages, loading, streamed, busy, focus, send, stop, prefs, scope, freeform } = useChat();
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   const switches = modelSwitches(messages);
@@ -68,6 +69,12 @@ export function TerminalThread() {
   useEffect(() => {
     scrollWithin(endRef.current, "end");
   }, [messages.length, loading, activeId]);
+
+  // Follow the answer as it's written, unless the reader has scrolled up.
+  useEffect(() => {
+    if (!streamed) return;
+    if (nearBottom(endRef.current)) scrollWithin(endRef.current, "end");
+  }, [streamed]);
 
   // Scroll to a search hit (runs after the effect above, so it wins).
   useEffect(() => {
@@ -153,7 +160,15 @@ export function TerminalThread() {
           </Fragment>
         ))}
 
+        {scope && !freeform && (
+          <div className="text-muted-foreground"># asking within {scopeLabel(scope)}: {scope.documents.join(", ")}</div>
+        )}
         {loading && <TerminalProgress />}
+        {loading && streamed && (
+          <div aria-live="polite" className="whitespace-pre-wrap">
+            {streamed}
+          </div>
+        )}
 
         <div>
           <Prompt />

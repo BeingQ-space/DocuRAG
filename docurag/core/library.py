@@ -15,13 +15,15 @@
 
 """
 Document library and index explorer: what's in the PDF folder and the Chroma
-collection, uploading and removing PDFs, browsing chunks, and testing retrieval.
+collection, uploading and removing PDFs, collections (named sets of documents
+to ask within), browsing chunks, and testing retrieval.
 
-P.S. File contains 3 sections and 12 functions.
+P.S. File contains 4 sections and 19 functions.
 """
 
 
 import datetime
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -30,6 +32,7 @@ import chromadb
 from . import pipeline as rag
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024 # per file
+MAX_COLLECTION_NAME = 60 # characters
 
 
 ########################################################################
@@ -251,6 +254,7 @@ def delete_document(name):
     existed = path.is_file()
     if existed:
         path.unlink()
+    forget_document(name)                                    # and out of every collection
 
     return {"chunks_removed": removed, "file_deleted": existed}
 
@@ -350,3 +354,122 @@ def search_chunks(query, k=5):
          "distance": round(float(score), 4)}
         for i, (d, score) in enumerate(results)
     ]
+
+
+########################################################################
+# ___ SECTION 4: COLLECTIONS ___
+# A collection is a named set of documents to ask within, saved beside the
+# library (not in the browser), so every chat and the API see the same ones.
+
+# FUNCTION 13
+def collections_path():
+    """Where collections are saved: next to the documents, never committed."""
+
+    return rag.PDF_PATH / "collections.json"
+
+
+# FUNCTION 14
+def load_collections():
+    """
+    Every collection, as {name: [document names]}. Documents that no longer
+    exist are left out, so a deleted file can't quietly narrow a search.
+
+    Returns:
+        A dict of collection name -> the document names still in the library.
+    """
+
+    try:
+        saved = json.loads(collections_path().read_text())
+    except Exception:
+        return {}                                            # missing or unreadable: no collections
+    if not isinstance(saved, dict):
+        return {}
+    known = set(rag.load_manifest())
+    out = {}
+    for name, documents in saved.items():
+        if isinstance(name, str) and isinstance(documents, list):
+            out[name[:MAX_COLLECTION_NAME]] = sorted(
+                {d for d in documents if isinstance(d, str) and d in known}, key=str.lower)
+
+    return out
+
+
+# FUNCTION 15
+def save_collections(collections):
+    """Writes the collections file (creating the folder if needed)."""
+
+    rag.ensure_paths()
+    collections_path().write_text(json.dumps(collections, indent=2, sort_keys=True))
+
+
+# FUNCTION 16
+def list_collections():
+    """
+    Collections for the API: each with its documents and how many of them are indexed.
+
+    Returns:
+        A list of {"name", "documents", "indexed"}, by name.
+    """
+
+    counts = chunk_counts()
+    return [{"name": name, "documents": documents,
+             "indexed": sum(1 for d in documents if counts.get(d))}
+            for name, documents in sorted(load_collections().items(), key=lambda kv: kv[0].lower())]
+
+
+# FUNCTION 17
+def save_collection(name, documents, rename_to=None):
+    """
+    Creates or replaces one collection.
+
+    Args:
+        name: The collection's name.
+        documents: The document names it holds (unknown ones are dropped).
+        rename_to: A new name for it, or None to keep the current one.
+
+    Returns:
+        The saved collection, as list_collections returns it.
+
+    Raises:
+        ValueError: An empty name, or a new name that is already taken.
+    """
+
+    name = (name or "").strip()[:MAX_COLLECTION_NAME]
+    # An empty rename is refused, not quietly ignored: the person cleared the box.
+    new_name = name if rename_to is None else rename_to.strip()[:MAX_COLLECTION_NAME]
+    if not name or not new_name:
+        raise ValueError("A collection needs a name.")
+    collections = load_collections()
+    if new_name != name and new_name in collections:
+        raise ValueError(f"There is already a collection called {new_name}.")
+    known = set(rag.load_manifest())
+    collections.pop(name, None)
+    collections[new_name] = sorted({d for d in documents or [] if d in known}, key=str.lower)
+    save_collections(collections)
+
+    return {"name": new_name, "documents": collections[new_name],
+            "indexed": sum(1 for d in collections[new_name] if chunk_counts().get(d))}
+
+
+# FUNCTION 18
+def delete_collection(name):
+    """Removes one collection. The documents themselves are untouched."""
+
+    collections = load_collections()
+    existed = collections.pop(name, None) is not None
+    if existed:
+        save_collections(collections)
+
+    return {"deleted": existed}
+
+
+# FUNCTION 19
+def forget_document(name):
+    """Takes a deleted document out of every collection it was in."""
+
+    collections = load_collections()
+    changed = {c: [d for d in documents if d != name] for c, documents in collections.items()}
+    if changed != collections:
+        save_collections(changed)
+
+    return changed

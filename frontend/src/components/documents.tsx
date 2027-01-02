@@ -14,6 +14,7 @@ import {
   type DocStatus,
   type UploadResult,
 } from "./documents-api";
+import { Collections } from "./collections";
 import { useChat } from "./chat-context";
 import { Panel, Popover, Segmented } from "./ui-controls";
 import { formatWhen } from "./dates";
@@ -620,6 +621,10 @@ export function Documents() {
               </table>
             </div>
           )}
+        </Panel>
+
+        <Panel id="collections" title="Collections" icon="folder">
+          <Collections />
         </Panel>
       </div>
     </main>

@@ -10,7 +10,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { scrollWithin } from "./scroll";
+import { nearBottom, scrollWithin } from "./scroll";
 import {
   PROVIDER_LABEL,
   memorySwitches,
@@ -51,8 +51,10 @@ function RetryButton({ onClick, disabled }: { onClick: () => void; disabled: boo
 import { Markdown, withCitations } from "./markdown";
 import { Collapsible } from "./ui-controls";
 import { LiveProgress } from "./live-progress";
+import { ScopePicker } from "./collections";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
+const CARET = "\u258f"; // a thin bar at the end of the text still being written
 
 function PencilIcon() {
   return (
@@ -250,6 +252,7 @@ export function ChatThread() {
     activeId,
     messages,
     loading,
+    streamed,
     busy,
     agentic,
     setAgentic,
@@ -292,6 +295,12 @@ export function ChatThread() {
   useEffect(() => {
     scrollWithin(endRef.current, "end");
   }, [messages.length, loading, activeId]);
+
+  // Follow the answer as it's written, unless the reader has scrolled up.
+  useEffect(() => {
+    if (!streamed) return;
+    if (nearBottom(endRef.current)) scrollWithin(endRef.current, "end");
+  }, [streamed]);
 
   // Scroll to a search hit (runs after the effect above, so it wins).
   useEffect(() => {
@@ -551,6 +560,11 @@ export function ChatThread() {
         {loading && (
           <div className={`w-full max-w-[72%] self-start ${APPEAR}`}>
             <LiveProgress />
+            {streamed && (
+              <div aria-live="polite" className="mt-3 px-1 text-sm leading-relaxed">
+                {body(`${streamed}${CARET}`)}
+              </div>
+            )}
           </div>
         )}
         <div ref={endRef} />
@@ -587,6 +601,7 @@ export function ChatThread() {
             <path d="M12 5v14M5 12h14" strokeLinecap="round" />
           </svg>
         </button>
+        <ScopePicker />
         <label htmlFor="q" className="sr-only">
           Ask a question
         </label>

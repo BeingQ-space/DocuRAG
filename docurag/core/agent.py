@@ -136,6 +136,10 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
     llm_with_tools = llm.bind_tools([search_documents])
 
     system, instructions_used = rag.compose_instructions(SYSTEM_PROMPT, instructions, can_replace=False)
+    if rag.scope():
+        system += (" This conversation is limited to these documents: "
+                   + "; ".join(rag.scope()[:40]) + ". Searches return nothing else, so if the answer "
+                   "isn't in them, say so rather than guessing.")
     messages = [SystemMessage(content=system),
                 *rag.history_messages(history),
                 HumanMessage(content=query)] # initialize conversation history
@@ -149,7 +153,7 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
     for step in range(1, max_iterations + 1):
         rag.report("decide", step=step)
         t0 = time.perf_counter()
-        response = llm_with_tools.invoke(messages) # get model's response using conv. history
+        response = rag.generate(llm_with_tools, messages) # get model's response using conv. history
         decide_ms = round((time.perf_counter() - t0) * 1000) # model time for this step
         rag.report("decide", "done", ms=decide_ms, step=step)
         messages.append(response) 
@@ -157,6 +161,9 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
 
         tool_calls = getattr(response, "tool_calls", None) or [] 
             # get model's tool calls, or empty list if there are none
+
+        if tool_calls and _extract_text(response):
+            rag.report_text(reset=True) # it wrote a little, then decided to search: that text wasn't the answer
 
         if not tool_calls:
             trace.append({"step": step, "type": "final_answer", "ms": decide_ms}) # record that the final answer was produced
@@ -178,7 +185,8 @@ def answer_with_agent(query: str, top_k: int = 5, llm_kwargs=None,
             # handle document-search requests
             if name == "search_documents":
                 k = max(1, min(k, 10)) # limit range 1 through 10
-                rag.report("search", query=q, hybrid=rag.RETRIEVAL == "hybrid", step=step)
+                rag.report("search", query=q, hybrid=rag.RETRIEVAL == "hybrid", step=step,
+                           within=len(rag.scope() or []))
                 t0 = time.perf_counter()
                 docs = rag.retrieve_top_k(q, k) # get matching docs
                 entry["ms"] = round((time.perf_counter() - t0) * 1000)
