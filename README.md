@@ -186,6 +186,7 @@ Then add PDFs or images on the Documents page, or put them in `pdf_db/` and clic
 |---|---|---|
 | Docker (API) | `docker compose up --build` | :8000 |
 | One question from the CLI | `QUERY="What is PHI?" uv run python -m docurag.core.pipeline` | prints retrieval and a cited answer |
+| The engine as the desktop app runs it (the app is in progress) | `uv run python -m docurag.desktop` (`--import-from .` first copies this folder's library) | a free port, printed on one line with the key; data in your per-user app folder |
 
 With Docker running, the web app from `npm run dev` works against it as usual; get the link with `docker compose exec api python -m docurag.core.access`.
 
@@ -202,6 +203,7 @@ Everything is optional except a model: either an API key or Ollama.
 | `OLLAMA_THINK` | `off` (default) or `on`: whether Ollama models that can think (such as Qwen3.5) reason before answering. Off answers directly, about 24 times faster in a test; on keeps the reasoning out of the answer. Other models are unaffected. Settings > Models & keys > Let thinking models think overrides it from the app. |
 | `INTERNET` | `on` (default) or `off`: whether DocuRAG may connect outside this machine, until you choose in Settings > Privacy (your choice is saved and takes precedence) |
 | `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY` | Other providers (supported, not personally tested; need their `langchain-*` package) |
+| `DOCURAG_HOME` | Desktop engine only: where your documents, index, and settings live (default: `~/Library/Application Support/DocuRAG` on macOS, `%APPDATA%\DocuRAG` on Windows, `~/.local/share/DocuRAG` on Linux) |
 | `EMBEDDING_BACKEND` | `onnx` (default, no PyTorch) or `torch` (run `uv sync --group torch` first) |
 | `FASTEMBED_CACHE_PATH` | Where downloaded embedding and reranker models are kept (default `~/.cache/docurag/models`; not the system temp folder, which macOS clears). Models an earlier version left in the temp folder are moved there once. |
 | `EMBEDDING_MODEL` | Embedding model, default `sentence-transformers/all-MiniLM-L6-v2`; larger options include `google/embeddinggemma-300m` and `Qwen/Qwen3-Embedding-0.6B-Q`. Changing it rebuilds the index automatically. |

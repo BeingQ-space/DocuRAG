@@ -13,6 +13,7 @@ import { num, regionName, REGIONS } from "./locale";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
 import { AccessSettings } from "./access-notice";
+import { useApiUrl } from "./access";
 import { InstructionsSetting } from "./instructions-setting";
 import { ModelsAndKeys } from "./models-keys";
 
@@ -190,6 +191,7 @@ function JumpMenu({ order }: { order: string[] }) {
 }
 
 export function Settings() {
+  const apiUrl = useApiUrl();
   const { conversations, activeId, importChats, clearChats, prefs, setPref, view, setView, renderMarkdown, setRenderMarkdown, touchSection } =
     useChat();
   // The order is taken when the page opens or a new order is picked, then kept
@@ -807,11 +809,11 @@ export function Settings() {
                   aria-hidden="true"
                   className={`h-2 w-2 rounded-full ${api === "ok" ? "bg-accent" : api === "down" ? "bg-red-500" : "bg-muted-foreground"}`}
                 />
-                {API_URL} {api === "ok" ? "(connected)" : api === "down" ? "(not reachable)" : ""}
+                {apiUrl} {api === "ok" ? "(connected)" : api === "down" ? "(not reachable)" : ""}
               </dd>
             </dl>
             <div className="flex flex-wrap gap-2">
-              <a href={`${API_URL}/docs`} target="_blank" rel="noreferrer" className={button}>
+              <a href={`${apiUrl}/docs`} target="_blank" rel="noreferrer" className={button}>
                 API documentation
               </a>
               <a href="https://github.com/BeingQ-space/DocuRAG" target="_blank" rel="noreferrer" className={button}>

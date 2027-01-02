@@ -129,6 +129,8 @@ def exposed(limit=50):
         Paths (as text, relative to where DocuRAG runs), at most `limit` of them.
     """
 
+    if os.name == "nt":
+        return []                                            # Windows: access is set by the profile's permissions, not these bits
     found = []
     for name in PRIVATE:
         for p in _paths(Path(name)):
@@ -150,6 +152,8 @@ def lock_down():
         What's still readable by others afterwards (normally nothing).
     """
 
+    if os.name == "nt":
+        return []                                            # Windows: files in the user profile are already private to the account
     os.umask(0o077)
     for name in PRIVATE:
         for p in _paths(Path(name)):

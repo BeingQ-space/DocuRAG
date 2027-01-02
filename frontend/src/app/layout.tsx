@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { AccessNotice } from "@/components/access-notice";
 import { AppHeader } from "@/components/app-header";
 import { Appearance } from "@/components/appearance";
@@ -8,7 +8,18 @@ import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
 
 // IBM Plex Sans: an engineering-documentation typeface, fitting a citation tool (and not the default Inter).
-const plex = IBM_Plex_Sans({ subsets: ["latin"], weight: ["400", "500", "600", "700"], variable: "--font-sans" });
+// Bundled with the app (SIL Open Font License, see fonts/OFL.txt), so building needs no internet
+// and the desktop app never fetches a font.
+const plex = localFont({
+  src: [
+    { path: "./fonts/ibm-plex-sans-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/ibm-plex-sans-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/ibm-plex-sans-latin-600-normal.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/ibm-plex-sans-latin-700-normal.woff2", weight: "700", style: "normal" },
+  ],
+  variable: "--font-sans",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: "DocuRAG",
