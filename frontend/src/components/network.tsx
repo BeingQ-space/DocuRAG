@@ -254,7 +254,7 @@ export function NetworkIndicator() {
               <p className="text-xs text-muted-foreground">Nothing has left this machine this session.</p>
             ) : (
               recent.map((e) => {
-                const look = eventLook(e);
+                const look = eventLook(e, prefs.showConnectionAddresses);
                 return (
                   <p key={e.id} className="flex items-center gap-2 text-xs">
                     <span className={`flex-shrink-0 ${look.tone}`}>
@@ -323,7 +323,8 @@ export function InternetSwitch() {
   );
 }
 
-function eventLook(e: NetEvent): { icon: string; tone: string; title: string } {
+function eventLook(e0: NetEvent, show = true): { icon: string; tone: string; title: string } {
+  const e = show ? e0 : { ...e0, host: showAddress(e0.host, false) || null };
   if (e.kind === "request") return { icon: "arrow-out", tone: "text-accent", title: e.purpose ?? "Sent to a cloud model" };
   if (e.kind === "setting") return { icon: "switch", tone: "text-muted-foreground", title: e.purpose ?? "Setting changed" };
   if (e.kind === "incoming")
@@ -382,10 +383,10 @@ function exportable(state: NetState, prefs: Settings) {
     kind: e.kind,
     status: e.status,
     purpose: e.purpose,
-    destination: e.host ? `${e.host}${e.port ? `:${e.port}` : ""}` : null,
-    address: e.address,
+    destination: e.host ? (prefs.showConnectionAddresses || !isAddress(e.host) ? `${e.host}${e.port ? `:${e.port}` : ""}` : "hidden address") : null,
+    address: prefs.showConnectionAddresses ? e.address : e.address ? "hidden address" : null,
     characters_sent: e.size,
-    detail: e.detail,
+    detail: e.detail && !prefs.showConnectionAddresses && "from" in e.detail ? { ...e.detail, from: showAddress(e.detail.from, false) } : e.detail,
   }));
   return { internet_access: state.internet ? "on" : "off", connections: state.connections, cloud_requests: state.requests,
     blocked: state.blocked, incoming_refused: state.refused_incoming, listening: state.os.listening, events };
@@ -482,8 +483,8 @@ function LogActions({ state }: { state: NetState }) {
 function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
   const { prefs } = useChat();
   const [open, setOpen] = useState(false);
-  const look = eventLook(e);
-  const where = e.kind === "request" ? null : e.host ? `${e.host}${e.port ? `:${e.port}` : ""}${e.kind === "lookup" ? ", name lookup" : ""}` : null;
+  const look = eventLook(e, prefs.showConnectionAddresses);
+  const where = e.kind === "request" ? null : e.host ? `${showAddress(e.host, prefs.showConnectionAddresses)}${e.port && (prefs.showConnectionAddresses || !isAddress(e.host)) ? `:${e.port}` : ""}${e.kind === "lookup" ? ", name lookup" : ""}` : null;
   const expandable = (e.kind === "request" && !!e.detail?.messages?.length) || (e.kind === "incoming" && !!e.detail);
   return (
     <li className={`rounded-xl ${e.status === "blocked" || e.status === "refused" ? "bg-amber-500/5" : ""}`}>
@@ -529,7 +530,7 @@ function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
         </div>
       )}
       {open && e.kind === "incoming" && (
-        <p className="px-2.5 pb-3 text-xs text-muted-foreground">From {e.detail?.from || "an unknown address"}, for {e.detail?.path}</p>
+        <p className="px-2.5 pb-3 text-xs text-muted-foreground">From {showAddress(e.detail?.from, prefs.showConnectionAddresses) || "an unknown address"}, for {e.detail?.path}</p>
       )}
     </li>
   );
@@ -543,6 +544,19 @@ const HOST_NAMES: Record<string, string> = {
 };
 const hostName = (h: string) => HOST_NAMES[h] ?? HOST_NAMES[h.replace(/^www\./, "")] ?? h.replace(/^www\./, "");
 
+// An IP address (v4 or v6, with or without a port), as opposed to a name.
+export function isAddress(value: string): boolean {
+  const v = value.trim().replace(/^\[([^\]]+)\](?::\d+)?$/, "$1");
+  if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(v)) return true;
+  return /^[0-9a-f:.%]+$/i.test(v) && (v.match(/:/g) ?? []).length >= 2;
+}
+
+// Addresses hidden with the eye become "hidden address"; names stay (they aren't personal).
+export function showAddress(value: string | null | undefined, show: boolean): string {
+  if (!value) return "";
+  return show || !isAddress(value) ? value : "hidden address";
+}
+
 // The parent domain a host belongs to (storage.googleapis.com -> googleapis.com),
 // from the public suffix list bundled with the app, so nothing is looked up online
 // and a.co.uk and b.co.uk stay apart. Addresses are their own group.
@@ -555,16 +569,17 @@ const isLocalHost = (h: string) => isLocalAddress(h) || h === "localhost";
 // A map of where DocuRAG connected this session: this Mac in the middle, each
 // outside destination around it, links as thick as they were busy.
 function NetworkMap({ state, events }: { state: NetState; events: NetEvent[] }) {
+  const { prefs } = useChat();
   const [picked, setPicked] = useState<string | null>(null); // a destination clicked or chosen with the keyboard
   const groups = new Map<string, { name: string; count: number; blocked: number; hosts: Set<string> }>();
   for (const e of events) {
     if (e.kind === "setting" || e.kind === "incoming") continue;
     const host = e.host ?? e.address;
     if (!host || isLocalHost(host)) continue;
-    const name = hostName(parentOf(host));
+    const name = showAddress(hostName(parentOf(host)), prefs.showConnectionAddresses);
     const g = groups.get(name) ?? { name, count: 0, blocked: 0, hosts: new Set<string>() };
     g.count++;
-    g.hosts.add(host);
+    g.hosts.add(showAddress(host, prefs.showConnectionAddresses));
     if (e.status !== "allowed") g.blocked++;
     groups.set(name, g);
   }
@@ -749,9 +764,9 @@ function DestinationRow({ g, now, rules, onError }: { g: Group; now: number | nu
           <Icon name="chevron" size={12} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold">{g.name}</span>
+          <span className="block truncate text-sm font-semibold">{showAddress(g.name, prefs.showConnectionAddresses)}</span>
           <span className="block truncate text-xs text-muted-foreground">
-            {g.name !== g.parent ? `${g.parent}, ` : ""}
+            {g.name !== g.parent ? `${showAddress(g.parent, prefs.showConnectionAddresses)}, ` : ""}
             {several ? `${g.hosts.size} address${g.hosts.size === 1 ? "" : "es"}, ` : ""}
             {`${num(g.count)} connection${g.count === 1 ? "" : "s"}`}
             {now !== null ? `, last ${when(g.last)}` : ""}
@@ -772,7 +787,7 @@ function DestinationRow({ g, now, rules, onError }: { g: Group; now: number | nu
             {[...g.hosts.entries()].sort((a, b) => b[1].count - a[1].count).map(([host, h]) => (
               <li key={host} className="flex flex-wrap items-center gap-2">
                 <span className="min-w-0 flex-1 break-all font-mono">
-                  {host}
+                  {showAddress(host, prefs.showConnectionAddresses)}
                   {ruleFor(host, rules) && ruleFor(host, rules) !== host && (
                     <span className="ml-1.5 font-sans text-muted-foreground">(rule for {ruleFor(host, rules)})</span>
                   )}
@@ -867,6 +882,98 @@ function RulesPanel({ state, error, onError }: { state: NetState; error: string 
   );
 }
 
+// An eye: show or hide addresses (remembered).
+function Eye({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label={`${on ? "Hide" : "Show"} ${label}`}
+      title={`${on ? "Hide" : "Show"} ${label}`}
+      onClick={() => onChange(!on)}
+      className="flex items-center gap-1.5 rounded-lg p-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted-foreground/10 hover:text-foreground"
+    >
+      <Icon name={on ? "eye" : "eye-off"} size={15} />
+    </button>
+  );
+}
+
+type LocalDetails = { addresses: { interface: string; family: string; address: string; private: boolean }[]; dns: string[] };
+
+// This machine's own details: read locally, hidden until you show them.
+function ThisMac({ show, setShow }: { show: boolean; setShow: (v: boolean) => void }) {
+  const [details, setDetails] = useState<LocalDetails | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [publicIp, setPublicIp] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_URL}/network/local`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((d: LocalDetails) => !cancelled && setDetails(d))
+      .catch(() => !cancelled && setFailed(true));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const hide = (v: string) => (show ? v : "hidden");
+  async function checkPublic() {
+    setChecking(true);
+    setProblem(null);
+    try {
+      const res = await fetch(`${API_URL}/network/public-ip`, { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : `It couldn't be checked (${res.status}).`);
+      setPublicIp(body.ip);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : "It couldn't be checked.");
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <Panel id="net-this-mac" title="This Mac" icon="monitor" subtitle="Its addresses and DNS, read on this machine; hidden until you show them" actions={<Eye on={show} onChange={setShow} label="this Mac's addresses and DNS" />}>
+      {failed ? (
+        <p className="text-sm text-muted-foreground">These details aren&apos;t available.</p>
+      ) : !details ? (
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      ) : (
+        <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+          <dt className="text-muted-foreground">Addresses</dt>
+          <dd className="flex flex-col gap-1">
+            {details.addresses.length === 0 ? (
+              <span className="text-muted-foreground">No network connected</span>
+            ) : (
+              details.addresses.map((a) => (
+                <span key={`${a.interface}-${a.address}`} className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono">{hide(a.address)}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {a.interface}, {a.family}, {a.private ? "on your local network" : "public"}
+                  </span>
+                </span>
+              ))
+            )}
+          </dd>
+          <dt className="text-muted-foreground">DNS servers</dt>
+          <dd className="font-mono">{details.dns.length ? details.dns.map(hide).join(", ") : <span className="font-sans text-muted-foreground">None found</span>}</dd>
+          <dt className="text-muted-foreground">Public address</dt>
+          <dd className="flex flex-col gap-1">
+            {publicIp ? <span className="font-mono">{hide(publicIp)}</span> : null}
+            <span className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => void checkPublic()} disabled={checking} className="rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent disabled:opacity-50">
+                {checking ? "Checking..." : publicIp ? "Check again" : "Check my public address"}
+              </button>
+              <span className="text-xs text-muted-foreground">Only when you click: it asks api.ipify.org, through your rules, and isn&apos;t kept.</span>
+            </span>
+            {problem && <span role="alert" className="text-xs text-red-500">{problem}</span>}
+          </dd>
+        </dl>
+      )}
+    </Panel>
+  );
+}
+
 // Shared by the page: a clock for "how long ago", set after mounting (the build pre-renders pages).
 function useNetworkClock(): number | null {
   const [now, setNow] = useState<number | null>(null);
@@ -891,6 +998,7 @@ export function openNetwork(filter?: Filter) {
 // The Network tab: every connection DocuRAG's server makes outside this machine.
 export function NetworkPage() {
   const { state, error } = useNetwork();
+  const { prefs, setPref } = useChat();
   const now = useNetworkClock();
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
@@ -956,6 +1064,7 @@ export function NetworkPage() {
                   );
                 })}
               </div>
+              <div className="flex flex-wrap items-center gap-2">
               <input
                 type="search"
                 value={query}
@@ -964,7 +1073,14 @@ export function NetworkPage() {
                 aria-label="Search connections"
                 className="well w-full max-w-md rounded-lg px-3 py-2 text-sm"
               />
+              <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                <Eye on={prefs.showConnectionAddresses} onChange={(v) => setPref("showConnectionAddresses", v)} label="connection addresses" />
+                {prefs.showConnectionAddresses ? "Addresses shown" : "Addresses hidden (also in downloads)"}
+              </span>
+              </div>
             </div>
+
+            <ThisMac show={prefs.showMyAddresses} setShow={(v) => setPref("showMyAddresses", v)} />
 
             <RulesPanel state={state} error={ruleError} onError={setRuleError} />
 
@@ -1021,7 +1137,7 @@ export function NetworkPage() {
               <p className="text-xs text-muted-foreground">
                 {state.os.outside.length === 0
                   ? "No open connections outside this machine."
-                  : `${state.os.outside.length} open connection${state.os.outside.length === 1 ? "" : "s"} outside: ${state.os.outside.map((o) => o.what ?? o.host ?? o.address).join(", ")}.`}
+                  : `${state.os.outside.length} open connection${state.os.outside.length === 1 ? "" : "s"} outside: ${state.os.outside.map((o) => o.what ?? o.host ?? showAddress(o.address, prefs.showConnectionAddresses)).join(", ")}.`}
                 {unlogged.length > 0 && <span className="font-semibold text-amber-600 dark:text-amber-400"> {unlogged.length} not in the guard&rsquo;s log.</span>}
               </p>
             </Panel>

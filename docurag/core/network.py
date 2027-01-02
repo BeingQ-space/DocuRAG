@@ -31,7 +31,7 @@ Code with its own network stack (such as the Rust downloader some Hugging Face
 versions use) isn't seen by a Python-level guard; the operating system's view
 of this process's connections (os_view) shows those too.
 
-P.S. File contains 3 sections, 1 class, and 29 functions.
+P.S. File contains 3 sections, 1 class, and 32 functions.
 """
 
 
@@ -44,6 +44,7 @@ import json
 import os
 import re
 import socket
+import sys
 import threading
 import time
 from collections import deque
@@ -533,6 +534,95 @@ def os_view():
 
 
 # FUNCTION 29
+def local_details():
+    """
+    This machine's own network details, read locally (nothing leaves the machine):
+    its addresses on each network, and the DNS servers the system uses.
+
+    Returns:
+        {"addresses": [{"interface", "family", "address", "private"}], "dns": [servers]}
+    """
+
+    addresses = []
+    try:
+        import psutil
+        up = {name: s.isup for name, s in psutil.net_if_stats().items()}
+        for name, items in psutil.net_if_addrs().items():
+            if not up.get(name, True):
+                continue
+            for a in items:
+                if a.family not in (socket.AF_INET, socket.AF_INET6):
+                    continue
+                address = a.address.split("%")[0]
+                try:
+                    ip = ipaddress.ip_address(address)
+                except ValueError:
+                    continue
+                if ip.is_loopback or ip.is_link_local:
+                    continue                                 # this machine only, or this cable only
+                addresses.append({"interface": name, "family": "IPv4" if ip.version == 4 else "IPv6",
+                                  "address": address, "private": ip.is_private})
+    except Exception:
+        pass
+
+    return {"addresses": sorted(addresses, key=lambda a: (a["interface"], a["family"])), "dns": dns_servers()}
+
+
+# FUNCTION 30
+def dns_servers():
+    """The DNS servers the system uses: from macOS's resolver, else /etc/resolv.conf."""
+
+    found = []
+    if sys.platform == "darwin":
+        try:
+            import subprocess
+            out = subprocess.run(["scutil", "--dns"], capture_output=True, text=True, timeout=3).stdout
+            for line in out.splitlines():
+                line = line.strip()
+                if line.startswith("nameserver[") and ":" in line:
+                    found.append(line.split(":", 1)[1].strip())
+        except Exception:
+            pass
+    if not found:
+        try:
+            for line in Path("/etc/resolv.conf").read_text().splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    found.append(parts[1])
+        except OSError:
+            pass
+
+    return list(dict.fromkeys(found))                        # in order, once each
+
+
+# FUNCTION 31
+def public_ip():
+    """
+    Your public address, as websites see it. Only by asking an outside service
+    (api.ipify.org), so only when you ask; it goes through the guard and your
+    rules like any connection, and the answer isn't kept or logged.
+
+    Raises:
+        ValueError: If internet access or a rule blocks the service, or it can't be reached.
+    """
+
+    host = "api.ipify.org"
+    blocked = why_blocked(host)
+    if blocked:
+        raise ValueError(f"Your public address can't be checked: {blocked}")
+    import httpx
+    try:
+        with purpose("Checking your public address (you asked)"):
+            reply = httpx.get(f"https://{host}?format=json", timeout=10).json()
+        address = str(reply.get("ip", ""))
+        ipaddress.ip_address(address)
+    except Exception as e:
+        raise ValueError(f"Your public address couldn't be checked: {e}")
+
+    return address
+
+
+# FUNCTION 32
 def summary():
     """Counts for the header indicator and the Network view."""
 

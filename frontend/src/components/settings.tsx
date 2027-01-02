@@ -12,6 +12,7 @@ import { formatWhen, timeZones } from "./dates";
 import { num, regionName, REGIONS } from "./locale";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
+import { AccessSettings } from "./access-notice";
 import { InstructionsSetting } from "./instructions-setting";
 import { ModelsAndKeys } from "./models-keys";
 
@@ -574,6 +575,7 @@ export function Settings() {
     privacy: (
           <Panel id="privacy" title="Privacy" icon="shield" subtitle="Internet access, file dates, activity, system details, and names in charts">
             <InternetSwitch />
+            <AccessSettings />
             <SwitchRow
               label="File dates"
               checked={prefs.showFileDates}

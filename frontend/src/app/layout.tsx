@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Sans } from "next/font/google";
+import { AccessNotice } from "@/components/access-notice";
 import { AppHeader } from "@/components/app-header";
 import { Appearance } from "@/components/appearance";
 import { ChatProvider } from "@/components/chat-context";
@@ -25,6 +26,7 @@ export default function RootLayout({
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
           <ChatProvider>
             <Appearance />
+            <AccessNotice />
             <div className="relative h-dvh overflow-clip">
               <div
                 aria-hidden

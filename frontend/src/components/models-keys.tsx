@@ -6,6 +6,7 @@
 import { num } from "./locale";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { API_URL, PROVIDER_LABEL, useChat } from "./chat-context";
+import { accessKey, KEY_HEADER } from "./access";
 import { Icon } from "./icons";
 import { useNetwork } from "./network";
 import { announceSection, Segmented, SwitchRow } from "./ui-controls";
@@ -249,6 +250,7 @@ function LocalModels() {
     const req = new XMLHttpRequest();
     xhr.current = req;
     req.open("POST", `${API_URL}/models/ollama/upload?${new URLSearchParams({ filename: file.name, ...(name.trim() ? { name: name.trim() } : {}) })}`);
+    if (accessKey()) req.setRequestHeader(KEY_HEADER, accessKey()); // the API needs DocuRAG's access key
     req.setRequestHeader("Content-Type", "application/octet-stream");
     req.upload.onprogress = (e) => e.lengthComputable && setSent(e.loaded / e.total);
     req.onload = () => {

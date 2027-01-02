@@ -74,6 +74,18 @@ You don't have to take this page's word for it:
 - **Watch live.** `nettop -P` in Terminal shows network traffic per app as it happens (press `q` to quit).
 - **Use a firewall.** [LuLu](https://objective-see.org/products/lulu.html), free and open source, asks before any app connects to the internet and can block DocuRAG entirely. With a local model and your models downloaded, DocuRAG should keep working with every connection blocked; if something stops working, that's a bug worth reporting.
 
+## Who else can reach your data
+
+- **Other devices on your network can't:** the API and the web app listen on this machine only (`127.0.0.1`), and the API refuses requests addressed to it under any other name.
+- **Other websites in your browser can't read anything:** the API's answers are only readable by the web app's own address.
+- **Other programs and other accounts on this machine can't:** every request to the API except `/health` must carry DocuRAG's access key. The key is random, kept in `.docurag/api-key` (readable by your account only) until you make a new one, and handed to your browser by the launcher's link; the browser keeps it. Refused requests show in the Network tab under Incoming refused. Make a new key in Settings > Privacy, or with `uv run python -m docurag.core.access --new`.
+- **Other accounts can't read your files:** at start, DocuRAG limits `pdf_db/`, `chroma_db/`, `.docurag/`, and `.env` to your account (folders 700, files 600) and makes new files that way. Settings > Privacy says if anything is still readable by others, with a button to fix it.
+- **What no app can promise:** a program running as *your own* account can read what you can, the key file included. The operating system's account boundary is where this protection ends.
+
+## This Mac's details
+
+The Network tab's **This Mac** card shows this machine's addresses on each network and the DNS servers it uses. They're read on this machine: nothing is asked of anyone, and they're hidden until you click the eye. Your **public address** (what websites see) can only be learned from an outside service, so DocuRAG asks `api.ipify.org` only when you click **Check my public address**; that goes through the switch and your rules like any connection, shows in the log, and the answer isn't kept. Connection addresses in the Network tab have their own eye (shown by default); hidden addresses are left out of the log's download too.
+
 ## The Internet access switch and the Network tab
 
 **Settings > Privacy > Internet access** decides whether DocuRAG may connect outside this machine at all. Turned off, DocuRAG's server refuses every outside connection and every outside name lookup (so not even your DNS server hears where it would have gone), and Hugging Face downloads switch to offline. Cloud models and model downloads then stop working, with a message saying why; a local model through Ollama and everything else keep working. The choice is saved in `.docurag/network.json` and applies to everything DocuRAG runs: the API and the evaluation tools. `INTERNET=off` in `.env` sets the starting value before you've chosen.

@@ -51,7 +51,7 @@ Language models don't know what's in your private documents, and when they don't
 - **Insights at a glance.** Live CPU and memory, and charts of your library, model usage, answer health, and how answers were made. Filter the chat-based cards by time, model, mode, or chat; sort the tables; and hide cards you don't need; the two columns balance themselves by height.
 - **Measured, not guessed.** A question set with page-level answer keys scores retrieval (hit@k, MRR) and answers (expected facts, citations, declines, routing), so changes can be compared with numbers.
 - **Any model, switched mid-conversation.** Local (Ollama) or cloud (Anthropic and others), with the provider-reported model shown under each answer. Hover the model in the header to see its status: whether a local model is awake (loaded, with its memory and GPU share) or asleep, put it to sleep to free the memory, wake it ahead of a question, or keep it awake longer. Settings > Models & keys manages local models (wake, sleep, remove, download one sized for your Mac or from a link, or drop in a GGUF file you already have) and cloud API keys, kept in the macOS Keychain, with show, copy, check, replace, and remove; new chats can start with a model of your choice.
-- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. An Internet access switch turns off every outside connection, and a live Network tab shows each one that happens, down to exactly what was sent: destinations grouped by parent domain (like Little Snitch), rules to allow or block any destination (or block everything you haven't allowed), filters for connections, cloud requests, blocked attempts, and refused incoming requests, search, a map, and the operating system's own view. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md). The Online or Offline button in the header summarizes it at a glance.
+- **Private by design.** With a local model nothing leaves your machine. Chats are saved in your browser, and API keys live in `.env`, which is gitignored. Its files are readable only by your account, and the API answers only requests carrying DocuRAG's access key. An Internet access switch turns off every outside connection, and a live Network tab shows each one that happens, down to exactly what was sent: destinations grouped by parent domain (like Little Snitch), rules to allow or block any destination (or block everything you haven't allowed), filters for connections, cloud requests, blocked attempts, and refused incoming requests, search, a map, and the operating system's own view. What's stored, what can leave your machine and when, and how to check: [PRIVACY.md](PRIVACY.md). The Online or Offline button in the header summarizes it at a glance.
 - **Settings that matter.** Theme (or match your system), text size, motion, Chat or Terminal view, how new chats start, memory length, which notes appear, index status with a rebuild button, chat backups, and keyboard shortcuts, with a menu to jump between sections and cards you can collapse. Your own instructions to the model (tone, length, language, audience), added to DocuRAG's or replacing them for Sourced answers.
 - **Privacy you control.** Anything that reveals when or how you use DocuRAG is a switch in Settings: file dates (off by default), an activity chart (off by default), system details, message times, and document names in charts. Settings > Date & time decides how every date, time, and number is written: how long ago, the date, or ISO 8601; the time zone; the region's conventions; a 12- or 24-hour clock; whether the time of day shows at all (off by default); and whether copies and exports carry times (off by default). A cache view shows what DocuRAG keeps, with sizes, and clears what you pick; your files, index, and chats are never part of it.
 
@@ -165,7 +165,7 @@ Pick **one** of these two ways. Each starts everything DocuRAG needs (the API on
 ./scripts/serve.sh
 ```
 
-This builds the web app (about a minute), then starts the API and the web app together. Open **http://localhost:3000** when it says so; Ctrl+C stops both. You don't need to start `uvicorn` yourself. If port 8000 or 3000 is already taken (for example by a DocuRAG started in another terminal), the script says which program holds it and stops, so stop that one first.
+This builds the web app (about a minute), then starts the API and the web app together, and opens DocuRAG in your browser with its access key in the link (it's printed too; your browser remembers the key, so after that plain **http://localhost:3000** works). Ctrl+C stops both. You don't need to start `uvicorn` yourself. If port 8000 or 3000 is already taken (for example by a DocuRAG started in another terminal), the script says which program holds it and stops, so stop that one first.
 
 **Working on DocuRAG's code: two terminals**, with changes reloading as you save.
 
@@ -177,7 +177,7 @@ uv run uvicorn docurag.api:app --reload --host 127.0.0.1 --port 8000
 cd frontend && npm run dev
 ```
 
-Open **http://localhost:3000**. Both ways listen on this machine only (`127.0.0.1`), so other devices on your network can't reach DocuRAG.
+Open the link `uv run python -m docurag.core.access` prints (once per browser). Both ways listen on this machine only (`127.0.0.1`), so other devices on your network can't reach DocuRAG, and the API answers only requests carrying DocuRAG's access key, so other programs and accounts on this machine can't either.
 
 Then add PDFs or images on the Documents page, or put them in `pdf_db/` and click **Index new files** in Settings.
 
@@ -187,7 +187,7 @@ Then add PDFs or images on the Documents page, or put them in `pdf_db/` and clic
 | Docker (API) | `docker compose up --build` | :8000 |
 | One question from the CLI | `QUERY="What is PHI?" uv run python -m docurag.core.pipeline` | prints retrieval and a cited answer |
 
-With Docker running, the web app from `npm run dev` works against it as usual.
+With Docker running, the web app from `npm run dev` works against it as usual; get the link with `docker compose exec api python -m docurag.core.access`.
 
 
 ## Configuration
@@ -213,11 +213,17 @@ Everything is optional except a model: either an API key or Ollama.
 See `.env.example` for the full annotated list, including telemetry switches.
 
 ## API
-Interactive docs at **http://localhost:8000/docs** while the API runs.
+Interactive docs at **http://localhost:8000/docs** while the API runs. Every request except `/health` needs DocuRAG's access key in an `X-DocuRAG-Key` header (in the docs page: Authorize). It lives in `.docurag/api-key`, readable by your account only:
+
+```zsh
+curl -s localhost:8000/documents -H "X-DocuRAG-Key: $(cat .docurag/api-key)"
+```
+
+`uv run python -m docurag.core.access --new` makes a new key (every browser then needs the new link); Settings > Privacy has the same button.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/health` | Up, and whether anything is indexed |
+| `GET` | `/health` | Up, and whether anything is indexed (the only one without the key) |
 | `GET` | `/models` | Providers and models available right now |
 | `POST` | `/ask` | Answer a question: from the documents (single-pass or agentic, with memory and routing) or in Freeform mode (the model's own knowledge); `"sources": [...]` asks within those documents only |
 | `GET` | `/collections` | The named sets of documents a chat can ask within |
@@ -239,6 +245,10 @@ Interactive docs at **http://localhost:8000/docs** while the API runs.
 | `GET` | `/cache` | What DocuRAG caches (model files, models in memory, old reports), with sizes |
 | `POST` | `/cache/clear` | Clear the chosen caches |
 | `PUT`, `DELETE` | `/network/rules/{destination}` | Allow or block a destination and everything under it, or remove its rule |
+| `GET` | `/network/local` | This machine's addresses and DNS servers, read locally |
+| `POST` | `/network/public-ip` | Your public address, from api.ipify.org, only when asked |
+| `POST` | `/access/key` | A new access key |
+| `GET`, `POST` | `/access/files` | DocuRAG's files other accounts can read; limit them to yours |
 | `PUT` | `/network/policy` | What happens to destinations without a rule: `allow` (default) or `block` |
 | `POST` | `/export/pdf` | A chat as a PDF (selectable text; dates only if the browser sends them, as Settings > Date & time allows; none in the file's metadata) |
 

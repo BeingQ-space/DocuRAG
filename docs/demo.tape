@@ -2,7 +2,8 @@
 #
 # Before recording:
 #   1. Start the API in another terminal:  uv run uvicorn docurag.api:app --port 8000
-#   2. Make sure documents are indexed (web app's Documents page, or: curl -X POST localhost:8000/ingest).
+#   2. Make sure documents are indexed (web app's Documents page, or:
+#      curl -X POST localhost:8000/ingest -H "X-DocuRAG-Key: $(cat .docurag/api-key)").
 #      The questions below are answered by the demo PDFs, e.g. "Physical Activity
 #      Guidelines for Americans" (page 56: 150-300 min moderate or 75-150 min vigorous).
 #   3. From the repo root:                  vhs docs/demo.tape
@@ -32,9 +33,9 @@ Set Theme { "name": "DocuRAG", "background": "#131B17", "foreground": "#E3ECE6",
 
 # --- hidden setup: a plain prompt and two small helpers around curl ---
 Hide
-Type `export PS1='> ' API=http://localhost:8000 PROVIDER=anthropic MODEL=claude-sonnet-5` Enter
-Type `ask() { curl -s "$API/ask" -H 'Content-Type: application/json' -d "$(jq -n --arg q "$1" --arg p "$PROVIDER" --arg m "$MODEL" '{question: $q, provider: $p, model: $m}')" | jq -r '.answer as $a | ([$a | scan("\\[(\\d+)\\]") | .[0] | tonumber] | unique) as $used | "route: \(.route // "search")   model: \(.model)\n\n\($a | gsub("\\*\\*"; ""))\n\n" + ([.citations[] | select(.index as $i | $used | index($i)) | "[\(.index)] \(.label)"] | join("\n"))' | fold -s -w 94; }` Enter
-Type `search() { curl -s -G "$API/search" --data-urlencode "q=$1" -d "k=${2:-3}" | jq -r '.results[] | "#\(.rank)  distance \(.distance)  \(.source), page \(.page)"'; }` Enter
+Type `export PS1='> ' API=http://localhost:8000 PROVIDER=anthropic MODEL=claude-sonnet-5 KEY=$(cat .docurag/api-key)` Enter
+Type `ask() { curl -s "$API/ask" -H "X-DocuRAG-Key: $KEY" -H 'Content-Type: application/json' -d "$(jq -n --arg q "$1" --arg p "$PROVIDER" --arg m "$MODEL" '{question: $q, provider: $p, model: $m}')" | jq -r '.answer as $a | ([$a | scan("\\[(\\d+)\\]") | .[0] | tonumber] | unique) as $used | "route: \(.route // "search")   model: \(.model)\n\n\($a | gsub("\\*\\*"; ""))\n\n" + ([.citations[] | select(.index as $i | $used | index($i)) | "[\(.index)] \(.label)"] | join("\n"))' | fold -s -w 94; }` Enter
+Type `search() { curl -s -G "$API/search" -H "X-DocuRAG-Key: $KEY" --data-urlencode "q=$1" -d "k=${2:-3}" | jq -r '.results[] | "#\(.rank)  distance \(.distance)  \(.source), page \(.page)"'; }` Enter
 Type "clear" Enter
 Show
 

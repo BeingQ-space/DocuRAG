@@ -14,6 +14,7 @@ import { checkCitations, uncitedStatements, type CitationCheck } from "./citatio
 import { applyStage, readAnswerStream, StreamError, type ProgressStep } from "./progress";
 import { fetchCollections, type Collection } from "./documents-api";
 import { applyRegion, REGIONS, type Clock } from "./locale";
+import { API_URL } from "./access";
 
 export type Citation = { index: number; label: string };
 export type Passage = {
@@ -235,7 +236,7 @@ type ChatState = {
   switchVersion: (turnId: string, delta: number) => void;
 };
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+export { API_URL } from "./access"; // the access module also adds the key to every request to the API
 
 const ChatContext = createContext<ChatState | null>(null);
 
@@ -515,6 +516,8 @@ export type Settings = {
   clock: Clock; // 12- or 24-hour, or the region's
   timesInCopies: boolean; // dates and times in copies and exports (off by default)
   copyAnswer: "answer" | "sources" | "details"; // what the copy button under an answer copies
+  showMyAddresses: boolean; // Network tab: this machine's addresses, DNS, and public address (hidden by default)
+  showConnectionAddresses: boolean; // Network tab: the addresses DocuRAG connected to (shown by default)
   showActivity: boolean; // questions-per-day chart on Insights (off by default)
   showSystemDetails: boolean; // platform, Python version, hardware on Insights
   showMessageTimes: boolean; // "5 minutes ago" on hover under messages
@@ -563,6 +566,8 @@ const DEFAULT_SETTINGS: Settings = {
   clock: "region",
   timesInCopies: false,
   copyAnswer: "sources",
+  showMyAddresses: false,
+  showConnectionAddresses: true,
   showActivity: false,
   showSystemDetails: true,
   showMessageTimes: true,
@@ -671,6 +676,8 @@ export function reviveSettings(raw: unknown): Settings | null {
     clock: r.clock === "12" || r.clock === "24" || r.clock === "region" ? r.clock : DEFAULT_SETTINGS.clock,
     timesInCopies: bool(r.timesInCopies, DEFAULT_SETTINGS.timesInCopies),
     copyAnswer: r.copyAnswer === "answer" || r.copyAnswer === "details" || r.copyAnswer === "sources" ? r.copyAnswer : DEFAULT_SETTINGS.copyAnswer,
+    showMyAddresses: bool(r.showMyAddresses, DEFAULT_SETTINGS.showMyAddresses),
+    showConnectionAddresses: bool(r.showConnectionAddresses, DEFAULT_SETTINGS.showConnectionAddresses),
     showActivity: bool(r.showActivity, DEFAULT_SETTINGS.showActivity),
     showSystemDetails: bool(r.showSystemDetails, DEFAULT_SETTINGS.showSystemDetails),
     showMessageTimes: bool(r.showMessageTimes, DEFAULT_SETTINGS.showMessageTimes),
