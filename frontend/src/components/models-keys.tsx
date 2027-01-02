@@ -13,8 +13,13 @@ import Link from "next/link";
 type KeyRow = { provider: string; name: string; variable: string; source: "store" | "env" | "environment" | null; ends: string | null; overrides_env: boolean };
 type KeyStatus = { store: string | null; providers: KeyRow[] };
 type LocalModel = { model: string; disk: number; parameters: string | null; quantization: string | null; family: string | null; loaded: boolean; memory: number | null };
-type Job = { id: string; model: string; state: "running" | "done" | "error" | "cancelled"; step?: "upload" | "copy" | "create" | "done"; size?: number; message: string | null;
-  kind?: "pull"; status?: string; completed?: number; total?: number; source?: string };
+type Job = { id: string; model: string; state: "running" | "done" | "error" | "cancelled"; step?: "upload" | "download" | "copy" | "create" | "done"; size?: number; message: string | null;
+  kind?: "pull" | "link"; status?: string; completed?: number; total?: number; source?: string };
+type LinkFile = { file: string; size: number; quant: string | null; fit: Suggestion["fit"] | null; split: boolean; usable: boolean; pull: string | null; url: string };
+type LinkInfo =
+  | { kind: "pull"; name: string }
+  | { kind: "choices"; repo: string; files: LinkFile[]; recommended: string | null }
+  | { kind: "file"; url: string; filename: string; host: string; size: number; fit: Suggestion["fit"] | null };
 type Suggestion = { model: string; name: string; size: number; note: string; installed: boolean; fit: "comfortable" | "tight" | "too big" };
 const FIT: Record<Suggestion["fit"], [string, string, string]> = {
   comfortable: ["Fits comfortably", "bg-accent/15 text-accent", "Uses at most half of this Mac's memory."],
@@ -90,6 +95,8 @@ function LocalModels() {
   const [tab, setTab] = useState<"download" | "file">("download");
   const [catalog, setCatalog] = useState<{ memory: number; suggestions: Suggestion[] } | null>(null);
   const [anyModel, setAnyModel] = useState("");
+  const [linkInfo, setLinkInfo] = useState<LinkInfo | null>(null);
+  const [looking, setLooking] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [room, setRoom] = useState<{ needs: number; free: number } | null>(null);
   const [over, setOver] = useState(false);
@@ -179,7 +186,38 @@ function LocalModels() {
     }
   }
   async function cancelPull() {
-    if (job?.kind === "pull") await api(`/models/ollama/pull/${job.id}/cancel`, { method: "POST" }).catch(() => {});
+    if (job?.kind === "pull" || job?.kind === "link") await api(`/models/ollama/pull/${job.id}/cancel`, { method: "POST" }).catch(() => {});
+  }
+  // A name goes straight to Ollama; a link is looked up first, to show what it offers.
+  async function nameOrLink(value: string) {
+    setFormError(null);
+    setLinkInfo(null);
+    if (!/^https?:\/\//i.test(value)) return void startPull(value);
+    setLooking(true);
+    try {
+      const info = await api<LinkInfo>("/models/link", post({ url: value }));
+      if (info.kind === "pull") void startPull(info.name);
+      else setLinkInfo(info);
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "Couldn't use that link.");
+    } finally {
+      setLooking(false);
+    }
+  }
+  async function downloadFile(url: string) {
+    setFormError(null);
+    try {
+      setJob(await api<Job>("/models/link/download", post({ url })));
+      setLinkInfo(null);
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "Couldn't start the download.");
+    }
+  }
+  function getFile(f: LinkFile) {
+    if (f.pull) {
+      setLinkInfo(null);
+      void startPull(f.pull);
+    } else void downloadFile(f.url);
   }
 
   // A file dropped or chosen: checked right away (type, name, space) so problems show before copying.
@@ -369,7 +407,7 @@ function LocalModels() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (anyModel.trim()) void startPull(anyModel.trim());
+                if (anyModel.trim()) void nameOrLink(anyModel.trim());
               }}
               className="flex gap-2"
             >
@@ -379,18 +417,66 @@ function LocalModels() {
                   onChange={(e) => {
                     setAnyModel(e.target.value);
                     setFormError(null);
+                    setLinkInfo(null);
                   }}
-                  aria-label="Any Ollama or Hugging Face model"
-                  placeholder="Any model: qwen3.5:4b, or hf.co/user/repo:Q4_K_M"
+                  aria-label="A model name or link"
+                  placeholder="A name (qwen3.5:4b) or a link: a Hugging Face page, or a .gguf file"
                   spellCheck={false}
                   className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs outline-none"
                 />
                 <IconButton icon="paste" label="Paste a model name" onClick={() => void pasteInto(setAnyModel, setFormError)} />
               </div>
-              <button type="submit" disabled={!anyModel.trim() || !online || job?.state === "running"} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
-                Download
+              <button type="submit" disabled={!anyModel.trim() || !online || job?.state === "running" || looking} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
+                {looking ? "Looking it up..." : /^https?:\/\//i.test(anyModel.trim()) ? "Look up" : "Download"}
               </button>
             </form>
+            {linkInfo?.kind === "choices" && (
+              <div className="well flex flex-col gap-1 rounded-lg p-2.5" role="region" aria-label={`Files in ${linkInfo.repo}`}>
+                <p className="px-1 pb-1 text-xs text-muted-foreground">
+                  <span className="font-mono font-semibold text-foreground">{linkInfo.repo}</span> has {linkInfo.files.length} GGUF file{linkInfo.files.length === 1 ? "" : "s"}. Smaller files are faster; larger ones answer a little better.
+                </p>
+                <ul className="flex flex-col divide-y divide-muted-foreground/10">
+                  {linkInfo.files.map((f) => (
+                    <li key={f.file} className="flex items-center gap-2 px-1 py-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="truncate font-mono font-semibold">{f.quant ?? f.file}</span>
+                          {linkInfo.recommended === f.file && <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-on-accent">Recommended</span>}
+                          {f.fit && <span title={FIT[f.fit][2]} className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${FIT[f.fit][1]}`}>{FIT[f.fit][0]}</span>}
+                        </p>
+                        <p className="truncate text-[11px] text-muted-foreground">{[gb(f.size), f.quant ? f.file : null, f.split ? "split across several files, which Ollama can't use" : null].filter(Boolean).join(", ")}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => getFile(f)}
+                        disabled={!f.usable || job?.state === "running"}
+                        aria-label={`Download ${f.file}`}
+                        className="flex flex-shrink-0 items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-on-accent disabled:opacity-40"
+                      >
+                        <Icon name="download" size={12} /> Download
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {linkInfo?.kind === "file" && (
+              <div className="well flex items-center gap-3 rounded-lg p-3" role="region" aria-label="File from a link">
+                <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+                  <Icon name="file" size={16} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-mono text-xs font-semibold">{linkInfo.filename}</p>
+                  <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                    {[linkInfo.size ? gb(linkInfo.size) : "size unknown", `from ${linkInfo.host}`].join(", ")}
+                    {linkInfo.fit && <span title={FIT[linkInfo.fit][2]} className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${FIT[linkInfo.fit][1]}`}>{FIT[linkInfo.fit][0]}</span>}
+                  </p>
+                </div>
+                <button type="button" onClick={() => void downloadFile(linkInfo.url)} disabled={job?.state === "running"} className="flex-shrink-0 rounded-md bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-on-accent disabled:opacity-50">
+                  Download and add
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -533,11 +619,11 @@ function LocalModels() {
         {formError && <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{formError}</p>}
         {job && (
           <div className={`mt-3 rounded-lg px-3 py-2 text-xs ${job.state === "error" || job.state === "cancelled" ? "bg-amber-500/10 text-amber-800 dark:text-amber-300" : "bg-accent/10"}`} role="status">
-            {job.state === "running" && job.kind === "pull" && (
+            {job.state === "running" && (job.kind === "pull" || (job.kind === "link" && job.step === "download")) && (
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate">
-                    Downloading <span className="font-mono font-semibold">{job.model}</span>
+                    Downloading <span className="font-mono font-semibold">{job.model}</span>{job.kind === "link" ? " from the link" : ""}
                     {job.total ? `: ${gb(job.completed)} of ${gb(job.total)}, ${Math.floor(((job.completed ?? 0) / job.total) * 100)}%` : `: ${job.status}`}
                   </span>
                   <button type="button" onClick={() => void cancelPull()} className="flex-shrink-0 font-semibold text-muted-foreground hover:text-foreground">
@@ -549,14 +635,14 @@ function LocalModels() {
                 </div>
               </div>
             )}
-            {job.state === "running" && job.kind !== "pull" && (
+            {job.state === "running" && job.kind !== "pull" && !(job.kind === "link" && job.step === "download") && (
               <span className="flex items-center gap-2">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-accent motion-reduce:animate-none" aria-hidden="true" />
                 {job.step === "upload" ? "Receiving the file..." : job.step === "copy" ? `Copying the file into Ollama (${gb(job.size)})...` : `Creating ${job.model}...`}
               </span>
             )}
-            {job.state === "done" && <span className="font-semibold text-accent">{job.kind === "pull" ? "Downloaded" : "Added"} {job.model}. It&rsquo;s in the model menu now.</span>}
-            {job.state === "cancelled" && <span>Download of {job.model} cancelled.</span>}
+            {job.state === "done" && <span className="font-semibold text-accent">{job.kind === "pull" || job.kind === "link" ? "Downloaded" : "Added"} {job.model}. It&rsquo;s in the model menu now.</span>}
+            {job.state === "cancelled" && <span>{job.message ?? `Download of ${job.model} cancelled.`}</span>}
             {job.state === "error" && job.message}
           </div>
         )}

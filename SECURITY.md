@@ -10,7 +10,7 @@ Fixes go to the `main` branch; there are no separately maintained older versions
 
 DocuRAG is a single-user app for your own machine. Its security rests on staying local:
 
-- **Reachable from this machine only.** The API (port 8000), the web app (3000), and the Gradio UI (7860) listen on `127.0.0.1`. Docker publishes its ports to `127.0.0.1` too. Other devices on your network can't connect.
+- **Reachable from this machine only.** The API (port 8000) and the web app (3000) listen on `127.0.0.1`. Docker publishes its ports to `127.0.0.1` too. Other devices on your network can't connect.
 - **An off switch for the internet.** Settings > Privacy > Internet access makes the server refuse every outside connection; Insights > Network lists each connection that does happen. See [PRIVACY.md](PRIVACY.md).
 - **No look-alike host names.** The API answers only requests addressed to `localhost`, `127.0.0.1`, or `::1`, so a web page can't reach it by pointing a domain name at your machine (DNS rebinding). Only the web app's own address may call it from a browser (CORS).
 - **No accounts or logins.** Because it's reachable only from your machine, the API has no authentication. Don't expose it to a network (for example with `--host 0.0.0.0` or a tunnel) unless you add your own access control in front of it.
@@ -19,4 +19,4 @@ DocuRAG is a single-user app for your own machine. Its security rests on staying
 
 ## In scope
 
-Anything in this repository: the API, the web app, the Gradio UI, the evaluation tools, and the Docker setup. Problems in dependencies (Chroma, fastembed, Ollama, model providers) are welcome too; they'll be passed on upstream.
+Anything in this repository: the API, the web app, the evaluation tools, and the Docker setup. Problems in dependencies (Chroma, fastembed, Ollama, model providers) are welcome too; they'll be passed on upstream.

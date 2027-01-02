@@ -1,20 +1,6 @@
 # DocuRAG local orchestration
 
 services:
-  ui:
-    build: .
-      # builds from Dockerfile
-    image: docurag:latest
-    ports:
-      - "127.0.0.1:7860:7860"   # reachable from this machine only
-    volumes:
-      - docurag_chroma:/app/chroma_db
-      - docurag_pdfs:/app/pdf_db
-    env_file:
-      - .env
-    environment:
-      - DEMO_MODE=${DEMO_MODE:-}
-  
   api:
     build: .
     image: docurag:latest

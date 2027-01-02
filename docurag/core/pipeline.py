@@ -22,7 +22,7 @@ Console ingestion + retrieval Q&A with citations for a document-based RAG pipeli
 - Prompts the selected LLM to answer using ONLY the provided context, citing inline as [n].
 - Prints a retrieval preview and the final cited answer along with the document references used.
 
-P.S. File contains 5 sections, 2 classes, 54 functions, and one main.
+P.S. File contains 5 sections, 2 classes, 61 functions, and one main.
 """
 
 
@@ -104,9 +104,14 @@ FREEFORM_INSTRUCTIONS = (
 )
 MAX_INSTRUCTIONS = 4000 # characters of the user's own instructions
 
-# Documents: PDFs, plus images read with OCR
+# Documents: PDFs, images read with OCR, and plain text and Markdown files
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp")
-DOC_EXTENSIONS = (".pdf",) + IMAGE_EXTENSIONS
+TEXT_EXTENSIONS = (".txt", ".md", ".markdown")
+HTML_EXTENSIONS = (".html", ".htm")
+WORD_EXTENSIONS = (".docx",)
+DOC_EXTENSIONS = (".pdf",) + IMAGE_EXTENSIONS + TEXT_EXTENSIONS + HTML_EXTENSIONS + WORD_EXTENSIONS
+HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$", re.M)   # a Markdown heading line
+FENCE = re.compile(r"^(```|~~~)", re.M)                        # a Markdown code fence
 OCR_MODE = os.environ.get("OCR", "auto").lower()            # auto: OCR images and PDF pages without text; off: never
 OCR_MIN_CHARS = int(os.environ.get("OCR_MIN_CHARS", 40))    # a PDF page with less text than this gets OCR
 OCR_DPI = 200                                               # rendering resolution for OCR
@@ -428,11 +433,13 @@ def load_and_chunk(pdf_paths: List[Path], passwords=None):
             continue
 
         print(f"\n Loaded {len(docs)} total pages from {pf.name}.")
-        if CHUNK_STRATEGY == "sentences":
-            for d in docs:
-                d.page_content = join_soft_breaks(d.page_content)
-        
-        chunks = text_splitter.split_documents(docs)
+        if docs and docs[0].metadata.get("kind") in ("text", "markdown", "html", "word"):
+            chunks = chunk_text_file(docs[0], separators, keep)   # lines and sections, not pages
+        else:
+            if CHUNK_STRATEGY == "sentences":
+                for d in docs:
+                    d.page_content = join_soft_breaks(d.page_content)
+            chunks = text_splitter.split_documents(docs)
 
         # normalize metadata to support citations
         for c in chunks:
@@ -444,7 +451,7 @@ def load_and_chunk(pdf_paths: List[Path], passwords=None):
             c.metadata.setdefault("page", c.metadata.get("page", "unknown"))
             if CHUNK_HEADERS:                       # e.g. "IRS Publication 559, page 36: ..."
                 title = Path(c.metadata["source"]).stem.replace("_", " ")
-                c.page_content = f"{title}, page {display_page(c.metadata)}: {c.page_content}"
+                c.page_content = f"{title}, {display_location(c.metadata)}: {c.page_content}"
         
         if chunks:
             all_chunks.extend(chunks)
@@ -774,10 +781,16 @@ def format_retrieval_context(docs, numbers=None):
     blocks = []
     for i, doc in zip(numbers or range(1, len(docs) + 1), docs):
         src = doc.metadata.get("source", "unknown")
-        page = display_page(doc.metadata)
         snippet = (doc.page_content or "").strip()
         snippet = snippet[:2000]                # bounds the prompts
-        blocks.append(f"[{i}] (source={src} page={page})\n {snippet}")
+        unit = "line" if isinstance(doc.metadata.get("line"), int) else "paragraph" if isinstance(doc.metadata.get("paragraph"), int) else None
+        if unit:                                                 # a text, web, or Word file: line or paragraph (and section)
+            where = f"{unit}={doc.metadata[unit]}"
+            if doc.metadata.get("section"):
+                where += f" section={doc.metadata['section']}"
+        else:
+            where = f"page={display_page(doc.metadata)}"
+        blocks.append(f"[{i}] (source={src} {where})\n {snippet}")
 
     return "\n\n".join(blocks)
 
@@ -791,14 +804,13 @@ def docs_citations(docs):
         docs: Retrieved chunk Documents, in the same order shown to the model.
     
     Returns:
-        List of (index, "source (page N)") tuples, numbered from 1.
+        List of (index, "source (page N)") tuples, numbered from 1 ("line N" for text files).
     """
 
     out = []
     for i, d in enumerate(docs, start=1):
         src = d.metadata.get("source", "unknown")
-        page = display_page(d.metadata)
-        out.append((i, f"{src} (page {page})"))
+        out.append((i, f"{src} ({display_location(d.metadata)})"))
 
     return out
 
@@ -1160,7 +1172,27 @@ def display_page(metadata):
     return page + 1 if isinstance(page, int) else "unknown"
 
 
+
+
 # FUNCTION 30
+def display_location(metadata):
+    """
+    Where a chunk is, for a reader: "page 4" in a PDF or image, "line 12" in a
+    text file, "“Setup”, line 12" in a Markdown file under that heading, and
+    "“Results”, paragraph 14" in a web page or Word file.
+
+    Args:
+        metadata: A Document's metadata dict.
+    """
+
+    section = metadata.get("section")
+    for unit in ("line", "paragraph"):                       # text files: lines; web pages and Word: paragraphs
+        n = metadata.get(unit)
+        if isinstance(n, int):
+            return f"\u201c{section}\u201d, {unit} {n}" if section else f"{unit} {n}"
+
+    return f"page {display_page(metadata)}"
+# FUNCTION 31
 def response_meta(responses):
     """
     Collects what the provider itself reported about one or more model calls,
@@ -1195,7 +1227,7 @@ def response_meta(responses):
     return meta
 
 
-# FUNCTION 31
+# FUNCTION 32
 def history_messages(history):
     """
     Turns earlier (question, answer) pairs into chat messages for the model.
@@ -1222,7 +1254,7 @@ def history_messages(history):
     return msgs
 
 
-# FUNCTION 32
+# FUNCTION 33
 def condense_question(llm, history, question):
     """
     Rewrites a follow-up (e.g. "turn that into bullet points") into a standalone
@@ -1257,7 +1289,7 @@ def condense_question(llm, history, question):
     return (query or question), resp
 
 
-# FUNCTION 33
+# FUNCTION 34
 def remove_chunks(source_name):
     """
     Deletes every chunk that came from one PDF, using a direct PersistentClient
@@ -1286,7 +1318,7 @@ def remove_chunks(source_name):
     return len(ids)
 
 
-# FUNCTION 34
+# FUNCTION 35
 def clean_answer(text):
     """
     Removes context labels a model sometimes copies into its answer, such as
@@ -1303,7 +1335,7 @@ def clean_answer(text):
     return re.sub(r" ?\((?:source|page)=[^()\n]*\)", "", text or "").strip()
 
 
-# FUNCTION 35
+# FUNCTION 36
 def message_text(resp):
     """
     Plain text of a model reply, whether it came as a string or as content blocks.
@@ -1323,7 +1355,7 @@ def message_text(resp):
     return str(content).strip()
 
 
-# FUNCTION 36
+# FUNCTION 37
 def plan_message(llm, history, question):
     """
     Decides in one quick call whether a message needs a document search, and
@@ -1400,7 +1432,7 @@ def plan_message(llm, history, question):
     return "search", (query or question), resp
 
 
-# FUNCTION 37
+# FUNCTION 38
 def chat_reply(llm, history, question):
     """
     Answers a message that needs no document search (small talk, questions
@@ -1442,7 +1474,7 @@ def chat_reply(llm, history, question):
     ])
 
 
-# FUNCTION 38
+# FUNCTION 39
 def join_soft_breaks(text):
     """
     Rejoins the line breaks a PDF puts at the end of every printed line, so the
@@ -1462,7 +1494,7 @@ def join_soft_breaks(text):
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
-# FUNCTION 39
+# FUNCTION 40
 def chunking_settings():
     """
     The settings an index depends on, as one comparable dict: chunking and the
@@ -1476,7 +1508,7 @@ def chunking_settings():
             "embedding": f"{EMBEDDING_BACKEND.lower()}:{EMBEDDING_MODEL}"}
 
 
-# FUNCTION 40
+# FUNCTION 41
 def load_chunking():
     """
     The chunking settings the index was built with, saved next to the index.
@@ -1491,7 +1523,7 @@ def load_chunking():
         return None
 
 
-# FUNCTION 41
+# FUNCTION 42
 def save_chunking():
     """Records the current chunking settings next to the index."""
 
@@ -1499,7 +1531,7 @@ def save_chunking():
     (CHROMA_PATH / CHUNKING_FILE).write_text(json.dumps(chunking_settings()), encoding="utf-8")
 
 
-# FUNCTION 42
+# FUNCTION 43
 def reset_index():
     """
     Empties the index so the next ingest re-adds every PDF: deletes the Chroma
@@ -1521,7 +1553,7 @@ def reset_index():
     (CHROMA_PATH / CHUNKING_FILE).unlink(missing_ok=True)
 
 
-# FUNCTION 43
+# FUNCTION 44
 def freeform_answer(query: str, llm_kwargs=None, with_meta: bool = False, history=None, instructions=None):
     """
     Answers from the model's own knowledge (Freeform mode): no search, no
@@ -1563,21 +1595,21 @@ class PasswordRequired(Exception):
     """A PDF that can't be opened without its password."""
 
 
-# FUNCTION 44
+# FUNCTION 45
 def _now_iso():
     """The current time in UTC, ISO 8601 to the second (stored, never shown unless asked)."""
 
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-# FUNCTION 45
+# FUNCTION 46
 def _ms_since(t0):
     """Milliseconds since a time.perf_counter() reading, rounded."""
 
     return round((time.perf_counter() - t0) * 1000)
 
 
-# FUNCTION 46
+# FUNCTION 47
 def document_files():
     """
     The documents in PDF_PATH: PDFs and supported images, sorted by name.
@@ -1593,14 +1625,14 @@ def document_files():
                   key=lambda p: p.name.lower())
 
 
-# FUNCTION 47
+# FUNCTION 48
 def is_image(path):
     """Whether a file is one of the supported image types (read with OCR)."""
 
     return Path(path).suffix.lower() in IMAGE_EXTENSIONS
 
 
-# FUNCTION 48
+# FUNCTION 49
 def ocr_available():
     """
     Whether OCR can run: OCR isn't turned off and the OCR packages are installed.
@@ -1620,7 +1652,7 @@ def ocr_available():
     return True
 
 
-# FUNCTION 49
+# FUNCTION 50
 def ocr_lines_in_order(boxes, texts, width):
     """
     Puts OCR'd lines in reading order. OCR reads straight across a page, which
@@ -1658,7 +1690,7 @@ def ocr_lines_in_order(boxes, texts, width):
     return ordered
 
 
-# FUNCTION 50
+# FUNCTION 51
 def ocr_image(image):
     """
     Reads the text in an image with the bundled offline OCR models.
@@ -1683,7 +1715,7 @@ def ocr_image(image):
     return "\n".join(ocr_lines_in_order(boxes, texts, image.width))
 
 
-# FUNCTION 51
+# FUNCTION 52
 def pdf_lock_state(path, password=""):
     """
     How a PDF is protected: "none", "open" (encrypted, but opens without a
@@ -1707,12 +1739,226 @@ def pdf_lock_state(path, password=""):
         return "locked"
 
 
-# FUNCTION 52
+# FUNCTION 53
+def is_text(path):
+    """Whether a document is a plain text or Markdown file."""
+
+    return Path(path).suffix.lower() in TEXT_EXTENSIONS
+
+
+# FUNCTION 54
+def read_text(data):
+    """
+    Decodes a text file's bytes: UTF-16 when it says so (a byte-order mark),
+    otherwise UTF-8, falling back to Windows-1252 for older files. Line endings
+    become "\n".
+    """
+
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")
+
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# FUNCTION 55
+def chunk_text_file(doc, separators, keep):
+    """
+    Splits a text or Markdown file and tags each chunk with the line it starts
+    on and, in Markdown, the heading it sits under (headings inside code blocks
+    don't count). Markdown is split at headings first, so chunks tend to stay
+    within one section.
+
+    Args:
+        doc: The file as one Document (metadata["kind"] is "text" or "markdown").
+        separators, keep: The chunking strategy's split markers, as in load_and_chunk.
+
+    Returns:
+        The chunk Documents.
+    """
+
+    text = doc.page_content
+    kind = doc.metadata.get("kind")
+    markdown = kind in ("markdown", "html", "word")           # web pages and Word files become headings and paragraphs
+    if markdown:
+        separators = ["\n# ", "\n## ", "\n### ", "\n#### "] + separators
+    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP, length_function=len,
+                                              separators=separators, keep_separator=keep, add_start_index=True)
+    headings = []
+    if markdown:
+        fenced, inside = [], None                            # character ranges of code blocks
+        for m in FENCE.finditer(text):
+            if inside is None:
+                inside = m.start()
+            else:
+                fenced.append((inside, m.end()))
+                inside = None
+        headings = [(m.start(), m.group(2).strip()[:80]) for m in HEADING.finditer(text)
+                    if not any(a <= m.start() < b for a, b in fenced)]
+    paragraphs = []                                          # where each non-heading paragraph starts
+    if kind in ("html", "word"):
+        for m in re.finditer(r"(?:^|\n\n)(?=\S)", text):
+            if not text.startswith("#", m.end()):
+                paragraphs.append(m.end())
+    chunks = splitter.split_documents([doc])
+    for c in chunks:
+        start = max(0, c.metadata.pop("start_index", 0))
+        start += len(c.page_content) - len(c.page_content.lstrip())   # its first visible character
+        c.metadata["line"] = text.count("\n", 0, start) + 1
+        above = [title for pos, title in headings if pos <= start]
+        if above:
+            c.metadata["section"] = above[-1]
+        if kind in ("html", "word"):                          # lines mean nothing here; paragraphs do
+            c.metadata.pop("line", None)
+            before = sum(1 for p in paragraphs if p < start)
+            c.metadata["paragraph"] = before + 1
+
+    return chunks
+
+
+# FUNCTION 56
+def is_structured(path):
+    """Whether a document is a web page (.html) or a Word file (.docx)."""
+
+    return Path(path).suffix.lower() in HTML_EXTENSIONS + WORD_EXTENSIONS
+
+
+# FUNCTION 57
+def html_to_text(markup):
+    """
+    A web page's readable text as headings ("# Title") and paragraphs: scripts,
+    styles, menus, headers, footers, and forms are dropped, and when the page
+    marks its main content (<main> or <article>), only that is kept.
+    """
+
+    from html.parser import HTMLParser
+
+    skip = {"script", "style", "noscript", "template", "svg", "nav", "header", "footer", "aside", "form", "button", "iframe", "select"}
+    blocks_tags = {"p", "div", "li", "section", "blockquote", "pre", "dd", "dt", "figcaption", "caption", "br", "hr"}
+    only_main = re.search(r"<(main|article)\b", markup, re.I) is not None
+
+    class Reader(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.blocks, self.buf, self.skipping, self.inside, self.heading, self.row = [], [], 0, 0, 0, None
+
+        def flush(self):
+            text = re.sub(r"\s+", " ", "".join(self.buf)).strip()
+            self.buf = []
+            if text:
+                self.blocks.append(("#" * self.heading + " " + text) if self.heading else text)
+
+        def handle_starttag(self, tag, attrs):
+            if tag in skip:
+                self.skipping += 1
+            elif tag in ("main", "article"):
+                self.inside += 1
+            elif re.fullmatch(r"h[1-6]", tag):
+                self.flush()
+                self.heading = int(tag[1])
+            elif tag == "tr":
+                self.flush()
+                self.row = []
+            elif tag in ("td", "th") and self.row is not None:
+                self.flush()
+            elif tag in blocks_tags:
+                self.flush()
+
+        def handle_endtag(self, tag):
+            if tag in skip:
+                self.skipping = max(0, self.skipping - 1)
+            elif tag in ("main", "article"):
+                self.flush()
+                self.inside = max(0, self.inside - 1)
+            elif re.fullmatch(r"h[1-6]", tag):
+                self.flush()
+                self.heading = 0
+            elif tag in ("td", "th") and self.row is not None:
+                self.row.append(re.sub(r"\s+", " ", "".join(self.buf)).strip())
+                self.buf = []
+            elif tag == "tr" and self.row is not None:
+                cells = [c for c in self.row if c]
+                if cells:
+                    self.blocks.append(" | ".join(cells))
+                self.row = None
+            elif tag in blocks_tags:
+                self.flush()
+
+        def handle_data(self, data):
+            if self.skipping or (only_main and not self.inside):
+                return
+            self.buf.append(data)
+
+    r = Reader()
+    r.feed(markup)
+    r.flush()
+
+    return "\n\n".join(r.blocks)
+
+
+# FUNCTION 58
+def docx_to_text(path):
+    """
+    A Word file's text as headings ("# Title", from Word's heading styles),
+    paragraphs, list items ("- item"), and tables (one row per line, "a | b").
+    Read straight from the file's XML; older .doc files aren't supported.
+    """
+
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+
+    def runs(p):
+        out = []
+        for node in p.iter():
+            if node.tag == w + "t":
+                out.append(node.text or "")
+            elif node.tag == w + "tab":
+                out.append(" ")
+            elif node.tag in (w + "br", w + "cr"):
+                out.append(" ")
+        return re.sub(r"\s+", " ", "".join(out)).strip()
+
+    blocks = []
+    body = root.find(w + "body")
+    for el in (body if body is not None else []):
+        if el.tag == w + "p":
+            text = runs(el)
+            if not text:
+                continue
+            style = el.find(f"{w}pPr/{w}pStyle")
+            name = (style.get(w + "val") if style is not None else "") or ""
+            level = 1 if name.lower() == "title" else int(m.group(1)) if (m := re.fullmatch(r"(?i)heading(\d)", name)) else 0
+            if level:
+                blocks.append("#" * min(level, 6) + " " + text)
+            elif el.find(f"{w}pPr/{w}numPr") is not None:
+                blocks.append("- " + text)
+            else:
+                blocks.append(text)
+        elif el.tag == w + "tbl":
+            for tr in el.iter(w + "tr"):
+                cells = [" ".join(runs(p) for p in tc.iter(w + "p")).strip() for tc in tr.iter(w + "tc")]
+                cells = [c for c in cells if c]
+                if cells:
+                    blocks.append(" | ".join(cells))
+
+    return "\n\n".join(blocks)
+
+
+# FUNCTION 59
 def load_document(path, password=None):
     """
     Loads one document as pages. PDFs use their text layer; pages with almost no
     text (scans) are rendered and read with OCR. Images are read with OCR as a
-    single page. OCR'd pages are tagged with metadata["ocr"] = True.
+    single page. OCR'd pages are tagged with metadata["ocr"] = True. A text or
+    Markdown file is one Document with metadata["kind"], split by lines later.
 
     Args:
         path: The document's Path.
@@ -1727,6 +1973,16 @@ def load_document(path, password=None):
     """
 
     path = Path(path)
+    if is_structured(path):                                  # web pages and Word files: headings and paragraphs
+        if path.suffix.lower() in WORD_EXTENSIONS:
+            text, kind = docx_to_text(path), "word"
+        else:
+            text, kind = html_to_text(read_text(path.read_bytes())), "html"
+        return [Document(page_content=text, metadata={"source": path.name, "kind": kind})] if text.strip() else []
+    if is_text(path):                                        # one "page": the whole file, with lines
+        text = read_text(path.read_bytes())
+        kind = "text" if path.suffix.lower() == ".txt" else "markdown"
+        return [Document(page_content=text, metadata={"source": path.name, "kind": kind})] if text.strip() else []
     if is_image(path):
         if not ocr_available():
             raise RuntimeError("images are read with OCR, which is turned off or not installed")
@@ -1755,7 +2011,7 @@ def load_document(path, password=None):
     return pages
 
 
-# FUNCTION 53
+# FUNCTION 60
 def index_locked_document(name, password):
     """
     Indexes a password-protected PDF with its password. The password is used
@@ -1796,7 +2052,7 @@ def index_locked_document(name, password):
 
 
 # ___ SECTION 5: CLI HELPERS & MAIN ___
-# FUNCTION 54
+# FUNCTION 61
 def print_retrieval_preview(docs, limit_chars: int = 200):
     """
     Prints a short, truncated preview of retrieved chunks (mainly for CLI debugging aid).
@@ -1809,10 +2065,9 @@ def print_retrieval_preview(docs, limit_chars: int = 200):
     print("\nRETRIEVAL RESULTS (top-k chunks)")
     for i, doc in enumerate(docs, start=1):
         src = doc.metadata.get("source", "unknown")
-        page = display_page(doc.metadata)
         snippet = (doc.page_content or "").strip().replace("\n", " ")
         snippet = snippet[:limit_chars] + ("..." if len(snippet) > limit_chars else "")
-        print(f"\n{i}) source={src} page={page}\n   {snippet}")
+        print(f"\n{i}) source={src}, {display_location(doc.metadata)}\n   {snippet}")
 
 
 # MAIN FUNCTION

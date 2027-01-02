@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { API_URL } from "./chat-context";
 import { Icon } from "./icons";
 import { Panel, Popover, Segmented } from "./ui-controls";
+import { fullLocation } from "./location";
 
 type Overview = {
   collection: string;
@@ -15,8 +16,8 @@ type Overview = {
   embedding_backend: string;
 };
 
-type Chunk = { id: string; source: string; page: number | string; text: string; chars: number };
-type Hit = { rank: number; source: string; page: number | string; text: string; distance: number };
+type Chunk = { id: string; source: string; page: number | string; location?: string; text: string; chars: number };
+type Hit = { rank: number; source: string; page: number | string; location?: string; text: string; distance: number };
 
 const PAGE_SIZE = 20;
 
@@ -60,6 +61,7 @@ function Highlight({ text, term }: { text: string; term: string }) {
 function ChunkCard({
   source,
   page,
+  location,
   text,
   term,
   meta,
@@ -68,6 +70,7 @@ function ChunkCard({
 }: {
   source: string;
   page: number | string;
+  location?: string;
   text: string;
   term?: string;
   meta: ReactNode;
@@ -90,7 +93,7 @@ function ChunkCard({
           </span>
           <span className="truncate">{source}</span>
         </span>
-        <span className="rounded-full bg-muted-foreground/10 px-2 py-1 tabular-nums text-muted-foreground">p. {page}</span>
+        <span className="rounded-full bg-muted-foreground/10 px-2 py-1 tabular-nums text-muted-foreground">{fullLocation({ page, location })}</span>
         <span className="ml-auto flex items-center gap-2 text-muted-foreground">
           {closeness !== undefined && (
             <span className="h-1.5 w-20 rounded-full bg-muted-foreground/15" aria-hidden="true">
@@ -216,6 +219,7 @@ function Browse({ overview, source, setSource }: { overview: Overview | null; so
           key={c.id}
           source={c.source}
           page={c.page}
+          location={c.location}
           text={c.text}
           term={applied}
           meta={
@@ -301,6 +305,7 @@ function TestRetrieval() {
           rank={h.rank}
           source={h.source}
           page={h.page}
+          location={h.location}
           text={h.text}
           closeness={closeness(h.distance)}
           meta={

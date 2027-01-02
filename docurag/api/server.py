@@ -16,10 +16,10 @@
 """
 REST API for the DocuRAG pipeline.
 
-Exposes the same retrieval and answering functions the Gradio UI uses, over HTTP, 
+Exposes DocuRAG's retrieval and answering functions over HTTP,
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 18 classes, and 50 functions.
+P.S. File contains 3 sections, 19 classes, and 52 functions.
 """
 
 
@@ -111,6 +111,7 @@ class Passage(BaseModel):
     index: int
     source: str
     page: str
+    location: str = ""               # "page 4", or "line 12" (and its section) in a text file
     text: str
     distance: Optional[float] = None # similarity distance from the question (lower = closer)
     ocr: bool = False                # read with OCR (a scanned page or an image)
@@ -215,6 +216,7 @@ def _to_passages(docs):
             index=i + 1,
             source=str(d.metadata.get("source", "unknown")),
             page=str(rag.display_page(d.metadata)),
+            location=rag.display_location(d.metadata),
             text=(d.page_content or "").strip(),
             distance=d.metadata.get("distance"),
             ocr=bool(d.metadata.get("ocr")),
@@ -569,7 +571,7 @@ def upload_documents(files: List[UploadFile] = File(...)):
         name = library.safe_document_name(f.filename)
         if name is None:
             results.append({"name": f.filename or "unnamed", "status": "rejected",
-                            "reason": "Only PDFs and images (PNG, JPG, TIFF, WebP, BMP) are accepted"})
+                            "reason": "Only PDFs, images (PNG, JPG, TIFF, WebP, BMP), text or Markdown (TXT, MD), web pages (HTML), and Word files (DOCX) are accepted"})
             continue
         reason = library.save_document(name, f.file.read(library.MAX_UPLOAD_BYTES + 1))
         if reason:
@@ -1201,3 +1203,33 @@ async def upload_model(request: Request, filename: str, name: Optional[str] = No
     models.finish_upload(job["id"], filename)
 
     return {k: v for k, v in job.items() if k != "cancel"}
+
+
+# CLASS 19
+class ModelLink(BaseModel):
+    """Body for a model link: a Hugging Face or Ollama page, or a .gguf file."""
+
+    url: str = Field(..., min_length=8, max_length=2048)
+    name: Optional[str] = Field(None, max_length=120)
+
+
+# FUNCTION 51
+@app.post("/models/link")
+def resolve_model_link(body: ModelLink):
+    """What a model link offers: a page's GGUF files (with fit and a recommended one), an Ollama name, or a file's size."""
+
+    try:
+        return models.resolve_link(body.url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# FUNCTION 52
+@app.post("/models/link/download")
+def download_model_link(body: ModelLink):
+    """Downloads a .gguf file from a link and adds it to Ollama; poll /models/ollama/import/{id}."""
+
+    try:
+        return models.start_link_download(body.url, body.name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))

@@ -17,7 +17,7 @@
 Document library and index explorer: what's in the PDF folder and the Chroma
 collection, uploading and removing PDFs, browsing chunks, and testing retrieval.
 
-P.S. File contains 3 sections and 11 functions.
+P.S. File contains 3 sections and 12 functions.
 """
 
 
@@ -135,7 +135,7 @@ def list_documents(with_dates=False):
             "status": status,
             "chunks": chunks,
             "size": path.stat().st_size if path else None,
-            "kind": "image" if rag.is_image(name) else "pdf",
+            "kind": _kind(name),
             "ocr": name in ocr_sources,
             "password_protected": bool((entry or {}).get("password_protected")) or status == "locked",
         })
@@ -177,7 +177,7 @@ def save_document(name, data):
     if len(data) > MAX_UPLOAD_BYTES:
         return f"Larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
     if not _looks_like(name, data):
-        return "Not a valid " + ("PDF" if name.lower().endswith(".pdf") else "image of that type")
+        return "Not a valid " + {"pdf": "PDF", "text": "text file", "web": "web page", "word": "Word file (.docx)"}.get(_kind(name), "image of that type")
     rag.ensure_paths()
     (rag.PDF_PATH / name).write_bytes(data)
 
@@ -185,12 +185,38 @@ def save_document(name, data):
 
 
 # FUNCTION 7
+def _kind(name):
+    """A document's kind, for the Documents page: pdf, image, text, web, or word."""
+
+    ext = Path(name).suffix.lower()
+    if rag.is_image(name):
+        return "image"
+
+    return "text" if ext in rag.TEXT_EXTENSIONS else "web" if ext in rag.HTML_EXTENSIONS else "word" if ext in rag.WORD_EXTENSIONS else "pdf"
+
+
+# FUNCTION 8
 def _looks_like(name, data):
     """Whether a file's first bytes match its extension (a renamed file doesn't pass)."""
 
     ext = Path(name).suffix.lower()
     if ext == ".pdf":
         return data.startswith(b"%PDF-")
+    if ext in rag.WORD_EXTENSIONS:                           # a Word file: a ZIP holding word/document.xml
+        if not data.startswith(b"PK\x03\x04"):
+            return False
+        import io
+        import zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                return "word/document.xml" in z.namelist()
+        except zipfile.BadZipFile:
+            return False
+    if ext in rag.HTML_EXTENSIONS:                           # a web page: text with markup
+        head = data[:4096].lstrip(b"\xef\xbb\xbf \t\r\n")
+        return b"\x00" not in data[:8192] and head.startswith(b"<")
+    if ext in rag.TEXT_EXTENSIONS:                           # text: no binary bytes (UTF-16 has its mark)
+        return data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" not in data[:8192]
     if ext == ".png":
         return data.startswith(b"\x89PNG\r\n\x1a\n")
     if ext in (".jpg", ".jpeg"):
@@ -205,7 +231,7 @@ def _looks_like(name, data):
     return False
 
 
-# FUNCTION 8
+# FUNCTION 9
 def delete_document(name):
     """
     Removes a PDF everywhere: its chunks, its manifest entry, and the file.
@@ -231,7 +257,7 @@ def delete_document(name):
 
 ########################################################################
 # ___ SECTION 3: EXPLORER ___
-# FUNCTION 9
+# FUNCTION 10
 def overview():
     """
     A summary of the Chroma collection for the Database page.
@@ -260,7 +286,7 @@ def overview():
     return out
 
 
-# FUNCTION 10
+# FUNCTION 11
 def browse_chunks(source=None, contains=None, offset=0, limit=20):
     """
     Lists stored chunks in reading order (by source, then page), optionally
@@ -294,14 +320,14 @@ def browse_chunks(source=None, contains=None, offset=0, limit=20):
     rows.sort(key=order)
     chunks = [
         {"id": cid, "source": str((meta or {}).get("source", "unknown")),
-         "page": rag.display_page(meta or {}), "text": text or "", "chars": len(text or "")}
+         "page": rag.display_page(meta or {}), "location": rag.display_location(meta or {}), "text": text or "", "chars": len(text or "")}
         for cid, text, meta in rows[offset:offset + limit]
     ]
 
     return {"total": len(rows), "chunks": chunks}
 
 
-# FUNCTION 11
+# FUNCTION 12
 def search_chunks(query, k=5):
     """
     Runs the same similarity search single-pass chat uses, but returns the
@@ -320,7 +346,7 @@ def search_chunks(query, k=5):
 
     return [
         {"rank": i + 1, "source": str(d.metadata.get("source", "unknown")),
-         "page": rag.display_page(d.metadata), "text": (d.page_content or "").strip(),
+         "page": rag.display_page(d.metadata), "location": rag.display_location(d.metadata), "text": (d.page_content or "").strip(),
          "distance": round(float(score), 4)}
         for i, (d, score) in enumerate(results)
     ]

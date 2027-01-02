@@ -50,6 +50,8 @@ def _source(name):
 
     if library.safe_document_name(name) != name:
         raise ValueError("Not a document name.")
+    if not (name.lower().endswith(".pdf") or rag.is_image(name)):
+        raise ValueError("Password protection works for PDFs and images; this kind of file can't hold a password.")
     path = rag.PDF_PATH / name
     if not path.is_file():
         raise FileNotFoundError(name)

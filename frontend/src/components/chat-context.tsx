@@ -18,6 +18,7 @@ export type Passage = {
   index: number;
   source: string;
   page: string;
+  location?: string; // "page 4", or "line 12" (and its section) in a text file
   text: string;
   distance?: number | null; // similarity distance from the question (lower = closer)
   ocr?: boolean; // read with OCR (a scanned page or an image)
@@ -482,6 +483,7 @@ export type Settings = {
   instructionsText: string;
   defaultModel: Selection | null; // the model new chats start with; null: the one used last
   think: boolean; // let thinking models (e.g. Qwen3.5) think before answering; slower
+  insightsHidden: string[]; // Insights cards hidden with the Cards menu
 };
 
 const DEFAULT_CHATS: SavedChats = {
@@ -523,6 +525,7 @@ const DEFAULT_SETTINGS: Settings = {
   instructionsText: "",
   defaultModel: null,
   think: false,
+  insightsHidden: [],
 };
 
 // Answers still pending when the page closed can never arrive; say so.
@@ -630,6 +633,7 @@ export function reviveSettings(raw: unknown): Settings | null {
         ? { provider: r.defaultModel.provider, model: r.defaultModel.model }
         : null,
     think: bool(r.think, DEFAULT_SETTINGS.think),
+    insightsHidden: Array.isArray(r.insightsHidden) ? r.insightsHidden.filter((x): x is string => typeof x === "string").slice(0, 20) : [],
   };
 }
 

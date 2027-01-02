@@ -1,7 +1,6 @@
 # DocuRAG container image
 #
-# Produces one image that serves either the Gradio UI or the 
-# FastAPI layer, selected by the command at runtime.
+# Produces one image that serves the FastAPI layer (the engine's HTTP API).
 #
 # Uses the ONNX embedding backend (fastembed) rather than PyTorch
 # to keep image under ~1GB instead of ~5GB.
@@ -40,12 +39,11 @@ RUN useradd --create-home --uid 1000 appuser
 
 WORKDIR /app
 
-# show logs immediately, prevent .pyc cluttering, onnx backend, 
-# gradio host, cache inside appuser's home, prevent telemetry
+# show logs immediately, prevent .pyc cluttering, onnx backend,
+# cache inside appuser's home, prevent telemetry
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     EMBEDDING_BACKEND=onnx \
-    GRADIO_HOST=0.0.0.0 \
     FASTEMBED_CACHE_PATH=/home/appuser/.cache/fastembed \
     LANGCHAIN_TRACING_V2=false \
     ANONYMIZED_TELEMETRY=false \
@@ -55,8 +53,6 @@ ENV PYTHONUNBUFFERED=1 \
 
 # changing ownership at copy time to avoid a separate chown layer
 COPY --chown=appuser:appuser docurag/ ./docurag/
-COPY --chown=appuser:appuser app.py ./
-COPY --chown=appuser:appuser demo_docs/ ./demo_docs/
 
 RUN mkdir -p /app/pdf_db /app/chroma_db /home/appuser/.cache/fastembed \ 
     && chown -R appuser:appuser /app /home/appuser/.cache
@@ -68,8 +64,6 @@ USER appuser
 RUN python -c "from langchain_community.embeddings import FastEmbedEmbeddings; \
     FastEmbedEmbeddings(model_name='sentence-transformers/all-MiniLM-L6-v2')"
 
-# gradio UI, fastAPI
-EXPOSE 7860 8000
-
-# 0.0.0.0 inside container for ui (overridden by api service in compose)
-CMD ["python", "app.py"]
+# the API; 0.0.0.0 inside the container (compose publishes it to 127.0.0.1 only)
+EXPOSE 8000
+CMD ["uvicorn", "docurag.api:app", "--host", "0.0.0.0", "--port", "8000"]

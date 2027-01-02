@@ -43,7 +43,7 @@ Routing a message and rewriting a follow-up question into a search query are sep
 
 **2. Downloading a model, the first time it's needed.** The embedding model, and the reranker if you turn one on, come from Hugging Face. A download tells Hugging Face your IP address, which model you asked for, and your software versions. Once a model is on disk, DocuRAG loads it without going online (without this, the library it uses would contact Hugging Face on every start). The comparison tool downloads the models it compares, after checking there's room for them.
 
-**3. Downloading a model through Ollama, when you ask.** In Settings > Models & keys, choosing a model to download asks Ollama to fetch it from its own library or from Hugging Face. Ollama does the downloading itself, so those sites see your IP address and which model you chose. DocuRAG records the request in the Network view, and doesn't ask at all while internet access is off; Ollama, as a separate program, isn't covered by DocuRAG's switch otherwise.
+**3. Downloading a model through Ollama, when you ask.** In Settings > Models & keys, choosing a model to download asks Ollama to fetch it from its own library or from Hugging Face. Ollama does the downloading itself, so those sites see your IP address and which model you chose. DocuRAG records the request in the Network view, and doesn't ask at all while internet access is off; Ollama, as a separate program, isn't covered by DocuRAG's switch otherwise. Pasting a link works a little differently: looking up a Hugging Face page, or downloading a `.gguf` file from another site, is done by DocuRAG itself, so it goes through the Internet access switch and shows in the Network view. Only secure (https) links to public sites are accepted.
 
 **4. Installing and updating.** Setting up the project (`uv sync`, `npm ci`) downloads packages from PyPI and npm, as any software install does. This is outside the running app.
 
@@ -51,11 +51,11 @@ Routing a message and rewriting a follow-up question into a search query are sep
 
 ## Telemetry
 
-DocuRAG sends no usage statistics. It also turns off the ones its libraries would send by default: Chroma (`ANONYMIZED_TELEMETRY`), Hugging Face (`HF_HUB_DISABLE_TELEMETRY`), and Gradio (`GRADIO_ANALYTICS_ENABLED`) when the app starts, and Next.js (`NEXT_TELEMETRY_DISABLED`) in the web app's scripts. A value you set yourself in the environment is respected. LangSmith tracing runs only if you configure it with your own API key.
+DocuRAG sends no usage statistics. It also turns off the ones its libraries would send by default: Chroma (`ANONYMIZED_TELEMETRY`) and Hugging Face (`HF_HUB_DISABLE_TELEMETRY`) when the app starts, and Next.js (`NEXT_TELEMETRY_DISABLED`) in the web app's scripts. A value you set yourself in the environment is respected. LangSmith tracing runs only if you configure it with your own API key.
 
 ## Who can connect to DocuRAG
 
-- The API, the web app, and the Gradio UI listen on `127.0.0.1`, so only programs on this machine can reach them. Docker publishes its ports to `127.0.0.1` as well.
+- The API and the web app listen on `127.0.0.1`, so only programs on this machine can reach them. Docker publishes its ports to `127.0.0.1` as well.
 - The API answers only requests addressed to `localhost`, `127.0.0.1`, or `::1`, which stops web pages from reaching it through a look-alike domain (DNS rebinding). Only the web app may call it from a browser.
 - See [SECURITY.md](SECURITY.md) for the security model and how to report a problem.
 
@@ -75,7 +75,7 @@ You don't have to take this page's word for it:
 
 ## The Internet access switch and the Network view
 
-**Settings > Privacy > Internet access** decides whether DocuRAG may connect outside this machine at all. Turned off, DocuRAG's server refuses every outside connection and every outside name lookup (so not even your DNS server hears where it would have gone), and Hugging Face downloads switch to offline. Cloud models and model downloads then stop working, with a message saying why; a local model through Ollama and everything else keep working. The choice is saved in `.docurag/network.json` and applies to everything DocuRAG runs: the API, the Gradio UI, and the evaluation tools. `INTERNET=off` in `.env` sets the starting value before you've chosen.
+**Settings > Privacy > Internet access** decides whether DocuRAG may connect outside this machine at all. Turned off, DocuRAG's server refuses every outside connection and every outside name lookup (so not even your DNS server hears where it would have gone), and Hugging Face downloads switch to offline. Cloud models and model downloads then stop working, with a message saying why; a local model through Ollama and everything else keep working. The choice is saved in `.docurag/network.json` and applies to everything DocuRAG runs: the API and the evaluation tools. `INTERNET=off` in `.env` sets the starting value before you've chosen.
 
 **Insights > Network** shows, live:
 

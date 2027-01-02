@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Panel } from "./ui-controls";
 import { BarList, Columns, Donut, SplitBar, Sparkline } from "./charts";
 import { fetchDocuments, type DocFile } from "./documents-api";
 import { useNow } from "./time-ago";
-import { API_URL, PROVIDER_LABEL, useChat, type Conversation, type Turn } from "./chat-context";
+import { API_URL, PROVIDER_LABEL, useChat, type Conversation, type Turn, type Version } from "./chat-context";
+import { Icon } from "./icons";
 import { NetworkCard } from "./network";
 
 // ---------- shapes returned by GET /stats ----------
@@ -124,13 +125,23 @@ export type Usage = {
 };
 
 // Totals across every saved chat and every version, not just the shown branches.
-export function usageStats(conversations: Conversation[]): Usage {
+// Which answers a filter keeps (Insights' filter bar); none given keeps everything.
+export type Keep = (v: Version) => boolean;
+function hasKept(turn: Turn | null, keep: Keep): boolean {
+  return !!turn && turn.versions.some((v) => keep(v) || hasKept(v.next, keep));
+}
+
+export function usageStats(conversations: Conversation[], keep?: Keep): Usage {
   const totals = { chats: 0, questions: 0, answers: 0, errors: 0, inputTokens: 0, outputTokens: 0 };
   const rows = new Map<string, { usage: ModelUsage; totalMs: number }>();
 
   function walk(turn: Turn | null) {
     if (!turn) return;
     for (const v of turn.versions) {
+      if (keep && !keep(v)) {
+        walk(v.next);
+        continue;
+      }
       totals.questions++;
       if (v.reply?.role === "assistant") {
         const m = v.reply.meta;
@@ -157,7 +168,7 @@ export function usageStats(conversations: Conversation[]): Usage {
   }
 
   for (const c of conversations) {
-    if (c.root) totals.chats++;
+    if (c.root && (!keep || hasKept(c.root, keep))) totals.chats++;
     walk(c.root);
   }
   const models = [...rows.values()]
@@ -181,11 +192,15 @@ export type AnswerStats = {
   askedAt: number[];
 };
 
-export function answerStats(conversations: Conversation[]): AnswerStats {
+export function answerStats(conversations: Conversation[], keep?: Keep): AnswerStats {
   const out: AnswerStats = { sourced: 0, freeform: 0, singlePass: 0, agentic: 0, searched: 0, noSearch: 0, supported: 0, flagged: 0, uncitedAnswers: 0, askedAt: [] };
   function walk(turn: Turn | null) {
     if (!turn) return;
     for (const v of turn.versions) {
+      if (keep && !keep(v)) {
+        walk(v.next);
+        continue;
+      }
       if (v.askedAt) out.askedAt.push(v.askedAt);
       if (v.reply?.role === "assistant") {
         const m = v.reply.meta;
@@ -423,9 +438,30 @@ function IndexCard({ i }: { i?: IndexStats | Failed }) {
   );
 }
 
-function UsageCard({ u }: { u: Usage }) {
+type SortKey = "model" | "answers" | "tokens" | "avgSeconds" | "coldLoads";
+function UsageCard({ u, filtered }: { u: Usage; filtered: boolean }) {
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "answers", dir: -1 });
+  const value = (m: Usage["models"][number]) =>
+    sort.key === "model" ? m.model.toLowerCase() : sort.key === "tokens" ? m.inputTokens + m.outputTokens : m[sort.key];
+  const models = [...u.models].sort((a, b) => {
+    const x = value(a), y = value(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * sort.dir;
+  });
+  const head = (k: SortKey, label: string, right = true) => (
+    <th className={`pb-2 font-semibold ${right ? "text-right" : ""}`} aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
+      <button
+        type="button"
+        onClick={() => setSort((s0) => ({ key: k, dir: s0.key === k ? (s0.dir === 1 ? -1 : 1) : k === "model" ? 1 : -1 }))}
+        className={`inline-flex items-center gap-1 rounded hover:text-foreground ${sort.key === k ? "text-foreground" : ""}`}
+        title={`Sort by ${label.toLowerCase()}`}
+      >
+        {label}
+        <span aria-hidden="true" className={sort.key === k ? "" : "opacity-0"}>{sort.dir === 1 ? "\u2191" : "\u2193"}</span>
+      </button>
+    </th>
+  );
   return (
-    <Panel id="ins-usage" title="Your usage" icon="chart" subtitle="From the chats saved in this browser, every version included">
+    <Panel id="ins-usage" title="Your usage" icon="chart" subtitle={filtered ? "Filtered: the chats and answers that match" : "From the chats saved in this browser, every version included"}>
       <Tiles
         items={[
           ["Chats", u.chats.toLocaleString()],
@@ -441,15 +477,15 @@ function UsageCard({ u }: { u: Usage }) {
           <table className="w-full text-left text-sm">
             <thead className="text-xs text-muted-foreground">
               <tr>
-                <th className="pb-2 font-semibold">Model</th>
-                <th className="pb-2 text-right font-semibold">Answers</th>
-                <th className="pb-2 text-right font-semibold">Tokens in / out</th>
-                <th className="pb-2 text-right font-semibold">Avg time</th>
-                <th className="pb-2 text-right font-semibold">Cold loads</th>
+                {head("model", "Model", false)}
+                {head("answers", "Answers")}
+                {head("tokens", "Tokens in / out")}
+                {head("avgSeconds", "Avg time")}
+                {head("coldLoads", "Cold loads")}
               </tr>
             </thead>
             <tbody>
-              {u.models.map((m) => (
+              {models.map((m) => (
                 <tr key={`${m.provider}-${m.model}`} className="border-t border-muted-foreground/15">
                   <td className="py-2">
                     <span className="font-semibold">{m.model}</span>
@@ -478,9 +514,9 @@ function UsageCard({ u }: { u: Usage }) {
 
 // ---------- page ----------
 
-function ModelChartCard({ u }: { u: Usage }) {
+function ModelChartCard({ u, filtered }: { u: Usage; filtered: boolean }) {
   return (
-    <Panel id="ins-models" title="Model usage" icon="pie" subtitle="Answers per model, and how long each takes on average">
+    <Panel id="ins-models" title="Model usage" icon="pie" subtitle={`${filtered ? "Filtered: " : ""}Answers per model, and how long each takes on average`}>
       {u.models.length === 0 ? (
         <Note>No answers yet.</Note>
       ) : (
@@ -493,10 +529,10 @@ function ModelChartCard({ u }: { u: Usage }) {
   );
 }
 
-function HealthCard({ a }: { a: AnswerStats }) {
+function HealthCard({ a, filtered }: { a: AnswerStats; filtered: boolean }) {
   const checked = a.supported + a.flagged;
   return (
-    <Panel id="ins-health" title="Answer health" icon="heart" subtitle="How well cited sentences match their passages">
+    <Panel id="ins-health" title="Answer health" icon="heart" subtitle={`${filtered ? "Filtered: " : ""}How well cited sentences match their passages`}>
       {checked === 0 ? (
         <Note>No cited answers yet.</Note>
       ) : (
@@ -521,10 +557,10 @@ function HealthCard({ a }: { a: AnswerStats }) {
   );
 }
 
-function ModesCard({ a }: { a: AnswerStats }) {
+function ModesCard({ a, filtered }: { a: AnswerStats; filtered: boolean }) {
   const total = a.sourced + a.freeform;
   return (
-    <Panel id="ins-modes" title="Modes" icon="answers" subtitle="Where answers came from and how they were found">
+    <Panel id="ins-modes" title="Modes" icon="answers" subtitle={`${filtered ? "Filtered: " : ""}Where answers came from and how they were found`}>
       {total === 0 ? (
         <Note>No answers yet.</Note>
       ) : (
@@ -539,9 +575,13 @@ function ModesCard({ a }: { a: AnswerStats }) {
 }
 
 function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }) {
+  const [order, setOrder] = useState<"largest" | "smallest" | "name">("largest");
+  const [all8, setAll8] = useState(false);
   const label = (d: DocFile, i: number) => (names ? d.name : `Document ${i + 1}`);
-  const indexed = (docs ?? []).filter((d) => d.chunks > 0).sort((a, b) => b.chunks - a.chunks);
-  const shown = indexed.slice(0, 8);
+  const indexed = (docs ?? [])
+    .filter((d) => d.chunks > 0)
+    .sort((a, b) => (order === "name" ? a.name.localeCompare(b.name) : order === "smallest" ? a.chunks - b.chunks : b.chunks - a.chunks));
+  const shown = all8 ? indexed : indexed.slice(0, 8);
   const all = docs ?? [];
   return (
     <Panel id="ins-library" title="Library" icon="library" subtitle={names ? "Chunks per document and the kinds of files" : "Chunks per document (names hidden in Settings, Privacy)"}>
@@ -551,14 +591,30 @@ function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }
         <Note>No files yet.</Note>
       ) : (
         <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">Chunks per document</span>
+            <span role="group" aria-label="Sort documents" className="well flex rounded-lg p-0.5 text-[11px]">
+              {([["largest", "Largest"], ["smallest", "Smallest"], ["name", names ? "A to Z" : "By name"]] as const).map(([k, t]) => (
+                <button key={k} type="button" aria-pressed={order === k} onClick={() => setOrder(k)} className={`rounded-md px-2 py-0.5 ${order === k ? "bg-accent font-semibold text-on-accent" : "text-muted-foreground hover:text-foreground"}`}>
+                  {t}
+                </button>
+              ))}
+            </span>
+          </div>
           <BarList label="Chunks per document" items={shown.map((d, i) => ({ label: label(d, i), value: d.chunks }))} />
-          {indexed.length > shown.length && <Note>Showing the 8 largest of {indexed.length} indexed files.</Note>}
+          {indexed.length > 8 && (
+            <button type="button" onClick={() => setAll8((v) => !v)} className="self-start text-xs font-semibold text-accent">
+              {all8 ? "Show 8" : `Show all ${indexed.length} indexed files`}
+            </button>
+          )}
           <Donut
             label="Kinds of files"
             parts={[
               { label: "PDFs with a text layer", value: all.filter((d) => d.kind === "pdf" && !d.ocr).length },
               { label: "PDFs read with OCR", value: all.filter((d) => d.kind === "pdf" && d.ocr).length },
               { label: "Images", value: all.filter((d) => d.kind === "image").length },
+              { label: "Text and Markdown", value: all.filter((d) => d.kind === "text").length },
+              { label: "Web pages and Word files", value: all.filter((d) => d.kind === "web" || d.kind === "word").length },
             ].filter((p) => p.value > 0)}
           />
           <Tiles
@@ -573,7 +629,7 @@ function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }
   );
 }
 
-function ActivityCard({ a, show }: { a: AnswerStats; show: boolean }) {
+function ActivityCard({ a, show, filtered }: { a: AnswerStats; show: boolean; filtered?: boolean }) {
   const now = useNow();
   if (!show) {
     return (
@@ -599,14 +655,93 @@ function ActivityCard({ a, show }: { a: AnswerStats; show: boolean }) {
     }
   }
   return (
-    <Panel id="ins-activity" title="Activity over time" icon="activity" subtitle="Questions per day, last 14 days (in this browser's time zone)">
+    <Panel id="ins-activity" title="Activity over time" icon="activity" subtitle={`${filtered ? "Filtered: " : ""}Questions per day, last 14 days (in this browser's time zone)`}>
       {now ? <Columns label="Questions per day" items={days} /> : <Note>Loading...</Note>}
     </Panel>
   );
 }
 
+const CARDS: [string, string][] = [
+  ["ins-system", "System"], ["ins-index", "Document index"], ["ins-usage", "Your usage"], ["ins-health", "Answer health"], ["ins-activity", "Activity over time"],
+  ["ins-network", "Network"], ["ins-accel", "Models and acceleration"], ["ins-library", "Library"], ["ins-models", "Model usage"], ["ins-modes", "Modes"],
+];
+
+function FilterSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) {
+  return (
+    <label className={`flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs ${value !== "all" ? "bg-accent/15 text-accent" : "bg-background/60"}`}>
+      <span className="text-muted-foreground">{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className="max-w-44 bg-transparent font-semibold outline-none">
+        {options.map(([v, t]) => (
+          <option key={v} value={v}>
+            {t}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+// Show or hide cards; remembered in this browser.
+function CardsMenu({ hidden, setHidden }: { hidden: string[]; setHidden: (v: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => box.current && !box.current.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        button.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const shown = CARDS.length - hidden.filter((h) => CARDS.some(([id]) => id === h)).length;
+  return (
+    <div ref={box} className="relative">
+      <button ref={button} type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="glass flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold">
+        <Icon name="list" size={13} /> Cards
+        <span className="tabular-nums text-muted-foreground">{shown} of {CARDS.length}</span>
+      </button>
+      {open && (
+        <div role="menu" aria-label="Show or hide cards" className="glass-menu menu-solid absolute left-0 top-full z-30 mt-2 flex w-60 flex-col gap-0.5 rounded-xl p-1.5">
+          {CARDS.map(([id, title]) => {
+            const on = !hidden.includes(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={on}
+                onClick={() => setHidden(on ? [...hidden, id] : hidden.filter((h) => h !== id))}
+                className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-muted-foreground/10"
+              >
+                <span className={`flex h-4 w-4 items-center justify-center rounded border ${on ? "border-accent bg-accent text-on-accent" : "border-muted-foreground/40"}`}>
+                  {on && <Icon name="check" size={11} />}
+                </span>
+                {title}
+              </button>
+            );
+          })}
+          {hidden.length > 0 && (
+            <button type="button" onClick={() => setHidden([])} className="mt-1 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-accent hover:bg-muted-foreground/10">
+              Show all cards
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Insights() {
-  const { conversations, prefs } = useChat();
+  const { conversations, prefs, setPref } = useChat();
   const [stats, setStats] = useState<Stats | null>(null);
   const [history, setHistory] = useState<Reading[]>([]);
   const [docs, setDocs] = useState<DocFile[] | null>(null);
@@ -643,14 +778,38 @@ export function Insights() {
     };
   }, []);
 
-  const usage = usageStats(conversations);
-  const answers = answerStats(conversations);
+  // Filters for the cards built from saved chats; the Cards menu hides cards.
+  const now = useNow();
+  const [range, setRange] = useState<"all" | "today" | "7d" | "30d">("all");
+  const [model, setModel] = useState("all");
+  const [kind, setKind] = useState<"all" | "sourced" | "freeform">("all");
+  const [chat, setChat] = useState("all");
+  const filtered = range !== "all" || model !== "all" || kind !== "all" || chat !== "all";
+  const since =
+    range === "all" || now === 0 ? null : range === "today" ? new Date(now).setHours(0, 0, 0, 0) : now - (range === "7d" ? 7 : 30) * 86400000;
+  const keep: Keep | undefined = filtered
+    ? (v) => {
+        if (since !== null && (!v.askedAt || v.askedAt < since)) return false;
+        const m = v.reply?.role === "assistant" ? v.reply.meta : null;
+        if (model !== "all" && (!m || `${m.provider}::${m.reportedModel ?? m.model}` !== model)) return false;
+        if (kind !== "all" && (!m || !!m.freeform !== (kind === "freeform"))) return false;
+        return true;
+      }
+    : undefined;
+  const pool = chat === "all" ? conversations : conversations.filter((c) => c.id === chat);
+  const everything = usageStats(conversations);
+  const usage = usageStats(pool, keep);
+  const answers = answerStats(pool, keep);
+  const visible = (id: string) => !prefs.insightsHidden.includes(id);
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto p-6">
       <div className="mx-auto flex max-w-6xl flex-col gap-6">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-xl font-bold">Insights</h2>
+          <div className="flex items-baseline gap-3">
+            <h2 className="text-xl font-bold">Insights</h2>
+            <CardsMenu hidden={prefs.insightsHidden} setHidden={(v) => setPref("insightsHidden", v)} />
+          </div>
           <p aria-live="polite" className="text-xs text-muted-foreground">
             {offline
               ? `Can't reach the API at ${API_URL}${stats ? ", showing the last values" : ""}.`
@@ -659,22 +818,41 @@ export function Insights() {
                 : "Loading..."}
           </p>
         </div>
+        <div className="well flex flex-col gap-2 rounded-2xl px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+              <Icon name="filter" size={13} /> Filter
+            </span>
+            <FilterSelect label="Time" value={range} onChange={(v) => setRange(v as typeof range)} options={[["all", "All time"], ["today", "Today"], ["7d", "Last 7 days"], ["30d", "Last 30 days"]]} />
+            <FilterSelect label="Model" value={model} onChange={setModel} options={[["all", "All models"], ...everything.models.map((m): [string, string] => [`${m.provider}::${m.model}`, m.model])]} />
+            <FilterSelect label="Answers" value={kind} onChange={(v) => setKind(v as typeof kind)} options={[["all", "Sourced and Freeform"], ["sourced", "Sourced"], ["freeform", "Freeform"]]} />
+            <FilterSelect label="Chat" value={chat} onChange={setChat} options={[["all", "All chats"], ...conversations.filter((c) => c.root).map((c): [string, string] => [c.id, c.title.length > 40 ? c.title.slice(0, 39) + "\u2026" : c.title])]} />
+            {filtered && (
+              <button type="button" onClick={() => { setRange("all"); setModel("all"); setKind("all"); setChat("all"); }} className="text-xs font-semibold text-accent">
+                Clear filters
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {filtered ? `Showing ${usage.answers.toLocaleString()} of ${everything.answers.toLocaleString()} answers. ` : ""}Filters apply to the cards built from your chats: Your usage, Model usage, Answer health, Modes, and Activity over time.
+          </p>
+        </div>
         {/* Two independent columns: each card keeps its natural height and collapses
             fully, and cards never jump between columns when others collapse. */}
         <div className="grid items-start gap-6 lg:grid-cols-2">
           <div className="flex flex-col gap-6">
-            <SystemCard s={stats?.system} history={history} details={prefs.showSystemDetails} />
-            <IndexCard i={stats?.index} />
-            <UsageCard u={usage} />
-            <HealthCard a={answers} />
-            <ActivityCard a={answers} show={prefs.showActivity} />
+            {visible("ins-system") && <SystemCard s={stats?.system} history={history} details={prefs.showSystemDetails} />}
+            {visible("ins-index") && <IndexCard i={stats?.index} />}
+            {visible("ins-usage") && <UsageCard u={usage} filtered={filtered} />}
+            {visible("ins-health") && <HealthCard a={answers} filtered={filtered} />}
+            {visible("ins-activity") && <ActivityCard a={answers} show={prefs.showActivity} filtered={filtered} />}
           </div>
           <div className="flex flex-col gap-6">
-            <NetworkCard />
-            <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} />
-            <LibraryCard docs={docs} names={prefs.showDocNames} />
-            <ModelChartCard u={usage} />
-            <ModesCard a={answers} />
+            {visible("ins-network") && <NetworkCard />}
+            {visible("ins-accel") && <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} />}
+            {visible("ins-library") && <LibraryCard docs={docs} names={prefs.showDocNames} />}
+            {visible("ins-models") && <ModelChartCard u={usage} filtered={filtered} />}
+            {visible("ins-modes") && <ModesCard a={answers} filtered={filtered} />}
           </div>
         </div>
       </div>
