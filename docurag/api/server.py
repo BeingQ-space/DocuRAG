@@ -19,7 +19,7 @@ REST API for the DocuRAG pipeline.
 Exposes DocuRAG's retrieval and answering functions over HTTP,
 allowing other programs to query the document index.
 
-P.S. File contains 3 sections, 20 classes, and 55 functions.
+P.S. File contains 3 sections, 22 classes, and 58 functions.
 """
 
 
@@ -410,6 +410,10 @@ def _check_can_answer(req: AskRequest):
     if rag.needs_internet(kwargs.get("provider"), kwargs.get("base_url")) and not network.internet_allowed():
         raise HTTPException(status_code=409, detail="Internet access is off, and this model needs it. "
                             "Choose a local model, or turn internet access on in Settings > Privacy.")
+    host = rag.model_host(kwargs.get("provider"), kwargs.get("base_url"))
+    if host and network.why_blocked(host):
+        raise HTTPException(status_code=409, detail=f"This model answers from {host}, and {network.why_blocked(host)[0].lower()}"
+                            f"{network.why_blocked(host)[1:]} Or choose a local model.")
     if req.mode != "freeform" and not rag.chroma_collection_is_nonempty():
         raise HTTPException(
             status_code=409,
@@ -510,11 +514,13 @@ def list_models():
             continue # not installed, nothing to offer
         has_key = bool(os.environ.get(key_var))
         online = network.internet_allowed()
+        ruled = network.why_blocked(network.PROVIDER_HOSTS.get(provider, "")) if online else None
         keyed.append({
             "provider": provider,
-            "available": has_key and online,
+            "available": has_key and online and not ruled,
             "models": [rag.PROVIDER_DEFAULT_MODEL[provider]],
-            "note": "Internet access is off" if not online else (None if has_key else f"{key_var} not set"),
+            "note": "Internet access is off" if not online else ("Blocked by your Network rules" if ruled
+                                                                 else (None if has_key else f"{key_var} not set")),
             "needs_internet": True,
         })
 
@@ -897,6 +903,20 @@ class NetworkSetting(BaseModel):
     internet: bool
 
 
+# CLASS 17
+class NetworkRule(BaseModel):
+    """Body for PUT /network/rules/{target}."""
+
+    action: Literal["allow", "block"]
+
+
+# CLASS 18
+class NetworkPolicy(BaseModel):
+    """Body for PUT /network/policy."""
+
+    policy: Literal["allow", "block"]
+
+
 # FUNCTION 27
 @app.get("/network")
 def get_network():
@@ -920,6 +940,46 @@ def put_network(body: NetworkSetting):
 
 
 # FUNCTION 29
+@app.put("/network/rules/{target}")
+def put_network_rule(target: str, body: NetworkRule):
+    """
+    Allows or blocks one destination and everything under it (a rule for
+    googleapis.com covers storage.googleapis.com). Internet access off still
+    beats every rule.
+
+    Raises:
+        HTTPException: 400 for something that isn't a host name or an address.
+    """
+
+    try:
+        network.set_rule(target, body.action)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return get_network()
+
+
+# FUNCTION 30
+@app.delete("/network/rules/{target}")
+def delete_network_rule(target: str):
+    """Removes a rule; the destination then follows the default."""
+
+    network.remove_rule(target)
+
+    return get_network()
+
+
+# FUNCTION 31
+@app.put("/network/policy")
+def put_network_policy(body: NetworkPolicy):
+    """What happens to destinations no rule covers: allow them (the default), or block them."""
+
+    network.set_policy(body.policy)
+
+    return get_network()
+
+
+# FUNCTION 32
 @app.delete("/network/log")
 def clear_network_log():
     """Empties the network log; the Internet access setting stays as it is."""
@@ -929,7 +989,7 @@ def clear_network_log():
     return get_network()
 
 
-# CLASS 17
+# CLASS 19
 class OllamaModel(BaseModel):
     """Body for loading or unloading an Ollama model, or choosing how long it stays loaded."""
 
@@ -937,7 +997,7 @@ class OllamaModel(BaseModel):
     keep: Optional[Literal["default", "30m", "2h", "until-unloaded"]] = None
 
 
-# FUNCTION 30
+# FUNCTION 33
 @app.get("/models/status")
 def model_status(provider: str, model: str):
     """
@@ -951,7 +1011,7 @@ def model_status(provider: str, model: str):
     return models.cloud_status(provider, model)
 
 
-# FUNCTION 31
+# FUNCTION 34
 @app.post("/models/ollama/load")
 def ollama_load(body: OllamaModel):
     """Loads an Ollama model into memory now, so the next answer starts faster."""
@@ -962,7 +1022,7 @@ def ollama_load(body: OllamaModel):
         raise HTTPException(status_code=502, detail=f"Ollama couldn't load {body.model}: {e}")
 
 
-# FUNCTION 32
+# FUNCTION 35
 @app.post("/models/ollama/unload")
 def ollama_unload(body: OllamaModel):
     """Unloads an Ollama model now, freeing its memory; it loads again on the next question."""
@@ -973,7 +1033,7 @@ def ollama_unload(body: OllamaModel):
         raise HTTPException(status_code=502, detail=f"Ollama couldn't unload {body.model}: {e}")
 
 
-# FUNCTION 33
+# FUNCTION 36
 @app.post("/models/ollama/keep")
 def ollama_keep(body: OllamaModel):
     """Chooses how long Ollama keeps a model loaded after use (applied now if it's loaded)."""
@@ -986,7 +1046,7 @@ def ollama_keep(body: OllamaModel):
         raise HTTPException(status_code=502, detail=f"Ollama couldn't apply that: {e}")
 
 
-# FUNCTION 34
+# FUNCTION 37
 @app.post("/ask/stream")
 def ask_stream(req: AskRequest, request: Request):
     """
@@ -1057,7 +1117,7 @@ def ask_stream(req: AskRequest, request: Request):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-# FUNCTION 35
+# FUNCTION 38
 def _wake_if_asleep(req: AskRequest):
     """Loads a local model that's asleep before answering, reported as the "wake" stage."""
 
@@ -1077,7 +1137,7 @@ def _wake_if_asleep(req: AskRequest):
         pass                                                 # answering loads it anyway
 
 
-# FUNCTION 36
+# FUNCTION 39
 @app.get("/instructions/default")
 def default_instructions():
     """DocuRAG's own instructions for answers, to start your own from (Settings > Answers)."""
@@ -1085,14 +1145,14 @@ def default_instructions():
     return {"sourced": rag.SOURCED_INSTRUCTIONS, "freeform": rag.FREEFORM_INSTRUCTIONS, "max": rag.MAX_INSTRUCTIONS}
 
 
-# CLASS 18
+# CLASS 20
 class ApiKey(BaseModel):
     """Body for saving an API key. The key is stored, never returned or logged."""
 
     key: str = Field(..., min_length=1, max_length=500)
 
 
-# FUNCTION 37
+# FUNCTION 40
 @app.get("/keys")
 def list_keys():
     """Where each cloud provider's API key comes from (secure store or .env), with its last four characters only."""
@@ -1100,7 +1160,7 @@ def list_keys():
     return keys.status()
 
 
-# FUNCTION 38
+# FUNCTION 41
 @app.put("/keys/{provider}")
 def save_key(provider: str, body: ApiKey):
     """Saves an API key in the operating system's secure store and uses it right away."""
@@ -1113,7 +1173,7 @@ def save_key(provider: str, body: ApiKey):
     return keys.status()
 
 
-# FUNCTION 39
+# FUNCTION 42
 @app.delete("/keys/{provider}")
 def remove_key(provider: str):
     """Removes a stored API key; a key in .env, if there is one, is used again."""
@@ -1126,7 +1186,7 @@ def remove_key(provider: str):
     return keys.status()
 
 
-# FUNCTION 40
+# FUNCTION 43
 @app.post("/keys/{provider}/check")
 def check_key(provider: str):
     """Checks an API key with a minimal request to its provider (shown in the Network view)."""
@@ -1134,7 +1194,7 @@ def check_key(provider: str):
     return keys.check(provider)
 
 
-# FUNCTION 41
+# FUNCTION 44
 @app.delete("/keys/{provider}/env")
 def remove_key_from_env(provider: str):
     """Deletes a provider's key line from the .env file and stops using that key."""
@@ -1147,7 +1207,7 @@ def remove_key_from_env(provider: str):
     return keys.status()
 
 
-# FUNCTION 42
+# FUNCTION 45
 @app.post("/keys/{provider}/reveal")
 def reveal_key(provider: str):
     """The key in use for a provider, when the person at this machine asks to see or copy it."""
@@ -1158,7 +1218,7 @@ def reveal_key(provider: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# CLASS 19
+# CLASS 21
 class ModelFile(BaseModel):
     """Body for adding a model to Ollama from a GGUF file on this machine."""
 
@@ -1166,7 +1226,7 @@ class ModelFile(BaseModel):
     name: Optional[str] = Field(None, max_length=120)
 
 
-# FUNCTION 43
+# FUNCTION 46
 @app.get("/models/local")
 def local_models():
     """The models installed in Ollama, with whether each is awake (loaded) now."""
@@ -1174,7 +1234,7 @@ def local_models():
     return models.list_local()
 
 
-# FUNCTION 44
+# FUNCTION 47
 @app.post("/models/ollama/remove")
 def remove_local_model(body: OllamaModel):
     """Deletes a model from Ollama, freeing its disk space."""
@@ -1187,7 +1247,7 @@ def remove_local_model(body: OllamaModel):
     return models.list_local()
 
 
-# FUNCTION 45
+# FUNCTION 48
 @app.post("/models/ollama/import")
 def import_model(body: ModelFile):
     """Starts adding a model to Ollama from a GGUF file; poll /models/ollama/import/{id} for progress."""
@@ -1198,7 +1258,7 @@ def import_model(body: ModelFile):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# FUNCTION 46
+# FUNCTION 49
 @app.get("/models/ollama/import/{job_id}")
 def import_progress(job_id: str):
     """How an import is going: copying the file, creating the model, done, or the error."""
@@ -1210,7 +1270,7 @@ def import_progress(job_id: str):
     return job
 
 
-# FUNCTION 47
+# FUNCTION 50
 @app.get("/models/suggest-name")
 def suggest_model_name(path: str):
     """A model name suggested from a file's name."""
@@ -1218,7 +1278,7 @@ def suggest_model_name(path: str):
     return {"name": models.suggest_name(path)}
 
 
-# FUNCTION 48
+# FUNCTION 51
 @app.get("/models/catalog")
 def model_catalog():
     """Suggested local models, with sizes, whether each is installed, and how it fits this machine's memory."""
@@ -1226,7 +1286,7 @@ def model_catalog():
     return models.catalog()
 
 
-# FUNCTION 49
+# FUNCTION 52
 @app.post("/models/ollama/pull")
 def pull_model(body: OllamaModel):
     """Asks Ollama to download a model (its library or Hugging Face); poll /models/ollama/pull/{id}."""
@@ -1237,7 +1297,7 @@ def pull_model(body: OllamaModel):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# FUNCTION 50
+# FUNCTION 53
 @app.get("/models/ollama/pull/{job_id}")
 def pull_progress(job_id: str):
     """How a download is going: bytes so far, the total, and its state."""
@@ -1249,7 +1309,7 @@ def pull_progress(job_id: str):
     return job
 
 
-# FUNCTION 51
+# FUNCTION 54
 @app.post("/models/ollama/pull/{job_id}/cancel")
 def cancel_pull(job_id: str):
     """Stops a download."""
@@ -1261,7 +1321,7 @@ def cancel_pull(job_id: str):
     return job
 
 
-# FUNCTION 52
+# FUNCTION 55
 @app.get("/models/ollama/upload-check")
 def upload_check(filename: str, size: int, name: Optional[str] = None):
     """Checks a model file before uploading it: the file type, the model name, and free space for both copies."""
@@ -1272,7 +1332,7 @@ def upload_check(filename: str, size: int, name: Optional[str] = None):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# FUNCTION 53
+# FUNCTION 56
 @app.post("/models/ollama/upload")
 async def upload_model(request: Request, filename: str, name: Optional[str] = None):
     """
@@ -1303,7 +1363,7 @@ async def upload_model(request: Request, filename: str, name: Optional[str] = No
     return {k: v for k, v in job.items() if k != "cancel"}
 
 
-# CLASS 20
+# CLASS 22
 class ModelLink(BaseModel):
     """Body for a model link: a Hugging Face or Ollama page, or a .gguf file."""
 
@@ -1311,7 +1371,7 @@ class ModelLink(BaseModel):
     name: Optional[str] = Field(None, max_length=120)
 
 
-# FUNCTION 54
+# FUNCTION 57
 @app.post("/models/link")
 def resolve_model_link(body: ModelLink):
     """What a model link offers: a page's GGUF files (with fit and a recommended one), an Ollama name, or a file's size."""
@@ -1322,7 +1382,7 @@ def resolve_model_link(body: ModelLink):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# FUNCTION 55
+# FUNCTION 58
 @app.post("/models/link/download")
 def download_model_link(body: ModelLink):
     """Downloads a .gguf file from a link and adds it to Ollama; poll /models/ollama/import/{id}."""

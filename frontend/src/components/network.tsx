@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { API_URL, useChat, type Settings } from "./chat-context";
 import { copyWhen, formatWhen } from "./dates";
 import { Icon } from "./icons";
-import { Panel, Popover, SwitchRow } from "./ui-controls";
+import { Panel, Popover, Segmented, SwitchRow } from "./ui-controls";
 
 type Message = { role: string; text: string; cut: boolean };
 export type NetEvent = {
@@ -25,9 +25,12 @@ export type NetEvent = {
   size: number | null;
 };
 type OutsideNow = { address: string; host: string | null; what: string | null; state: string; logged: boolean };
+export type Rule = "allow" | "block";
 export type NetState = {
   internet: boolean;
   guard: boolean;
+  policy?: Rule; // what happens to destinations no rule covers (older servers: allow)
+  rules?: Record<string, Rule>; // destination -> allow or block (covers everything under it)
   connections: number;
   blocked: number;
   requests: number;
@@ -87,6 +90,50 @@ export async function setInternet(internet: boolean) {
   } catch {
     publish({ state: shared.state, error: true });
   }
+}
+
+// Adds, changes, or (with null) removes a rule; returns an error sentence, or null.
+export async function setRule(target: string, action: Rule | null): Promise<string | null> {
+  try {
+    const res = await fetch(`${API_URL}/network/rules/${encodeURIComponent(target)}`, {
+      method: action ? "PUT" : "DELETE",
+      headers: { "Content-Type": "application/json" },
+      ...(action ? { body: JSON.stringify({ action }) } : {}),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return typeof body.detail === "string" ? body.detail : `Couldn't save the rule (${res.status}).`;
+    publish({ state: body, error: false });
+    return null;
+  } catch {
+    return "The API isn't reachable.";
+  }
+}
+
+export async function setPolicy(policy: Rule) {
+  try {
+    const res = await fetch(`${API_URL}/network/policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ policy }),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    publish({ state: await res.json(), error: false });
+  } catch {
+    publish({ state: shared.state, error: true });
+  }
+}
+
+// The rule that covers a host, most specific first (api.example.com, then example.com), like the server.
+export function ruleFor(host: string, rules: Record<string, Rule> = {}): string | null {
+  const name = host.toLowerCase();
+  if (rules[name]) return name;
+  if (/^[\d.]+$/.test(name) || name.includes(":")) return null;
+  const labels = name.split(".");
+  for (let i = 1; i < labels.length - 1; i++) {
+    const parent = labels.slice(i).join(".");
+    if (rules[parent]) return parent;
+  }
+  return null;
 }
 
 export function useNetwork() {
@@ -283,8 +330,13 @@ function eventLook(e: NetEvent): { icon: string; tone: string; title: string } {
     return e.status === "refused"
       ? { icon: "arrow-in", tone: "text-amber-600 dark:text-amber-400", title: e.purpose ?? "Incoming request refused" }
       : { icon: "arrow-in", tone: "text-muted-foreground", title: e.purpose ?? "Incoming request" };
-  if (e.status === "blocked")
-    return { icon: "blocked", tone: "text-amber-600 dark:text-amber-400", title: `Blocked: ${e.purpose ?? (e.kind === "lookup" ? `looking up ${e.host}` : `connecting to ${e.host}`)}` };
+  if (e.status === "blocked") {
+    const what = e.purpose ?? (e.kind === "lookup" ? `looking up ${e.host}` : `connecting to ${e.host}`);
+    const rule = (e.detail as { rule?: string; policy?: string } | null)?.rule;
+    const byDefault = (e.detail as { policy?: string } | null)?.policy === "block";
+    const why = rule ? `Blocked by your rule for ${rule}` : byDefault ? "Blocked: not on your allowed list" : "Blocked";
+    return { icon: "blocked", tone: "text-amber-600 dark:text-amber-400", title: `${why}: ${what}` };
+  }
   return { icon: "arrow-out", tone: "text-accent", title: e.purpose ?? `Connected to ${e.host}` };
 }
 
@@ -656,7 +708,31 @@ function StatusChip({ count, blocked }: { count: number; blocked: number }) {
   );
 }
 
-function DestinationRow({ g, now }: { g: Group; now: number | null }) {
+// Allow, Block, or no rule of its own, for one destination or address.
+function RuleButtons({ target, rules, onError }: { target: string; rules: Record<string, Rule>; onError: (m: string | null) => void }) {
+  const own = rules[target] ?? null;
+  const choose = async (action: Rule | null) => onError(await setRule(target, action));
+  return (
+    <span role="group" aria-label={`Rule for ${target}`} className="flex flex-shrink-0 items-center gap-0.5 rounded-lg bg-muted-foreground/10 p-0.5 text-[11px]">
+      {([["allow", "Allow"], ["block", "Block"], [null, "No rule"]] as const).map(([action, label]) => (
+        <button
+          key={label}
+          type="button"
+          aria-pressed={own === action}
+          onClick={(e) => {
+            e.stopPropagation();
+            void choose(action);
+          }}
+          className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${own === action ? (action === "block" ? "bg-amber-500/20 text-amber-700 dark:text-amber-400" : "bg-accent text-on-accent") : "text-muted-foreground hover:text-foreground"}`}
+        >
+          {label}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+function DestinationRow({ g, now, rules, onError }: { g: Group; now: number | null; rules: Record<string, Rule>; onError: (m: string | null) => void }) {
   const { prefs } = useChat();
   const [open, setOpen] = useState(false);
   const when = (at: number) => (now === null ? "" : formatWhen(at, prefs, now));
@@ -685,22 +761,109 @@ function DestinationRow({ g, now }: { g: Group; now: number | null }) {
       </button>
       {open && (
         <div className="flex flex-col gap-2 border-t border-muted-foreground/15 px-3 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-muted-foreground">
+              {rules[g.parent] ? `Your rule: ${rules[g.parent]} ${g.parent} and everything under it.` : `A rule for ${g.parent} covers every address under it.`}
+            </span>
+            <RuleButtons target={g.parent} rules={rules} onError={onError} />
+          </div>
           {g.purposes.size > 0 && <p className="text-muted-foreground">Why: {[...g.purposes].join("; ")}.</p>}
           <ul className="flex flex-col gap-1">
             {[...g.hosts.entries()].sort((a, b) => b[1].count - a[1].count).map(([host, h]) => (
-              <li key={host} className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 break-all font-mono">{host}</span>
+              <li key={host} className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 break-all font-mono">
+                  {host}
+                  {ruleFor(host, rules) && ruleFor(host, rules) !== host && (
+                    <span className="ml-1.5 font-sans text-muted-foreground">(rule for {ruleFor(host, rules)})</span>
+                  )}
+                </span>
                 <span className="flex-shrink-0 tabular-nums text-muted-foreground">
                   {num(h.count)}
                   {now !== null ? `, first ${when(h.first)}, last ${when(h.last)}` : ""}
                 </span>
                 <StatusChip count={h.count} blocked={h.blocked} />
+                {host !== g.parent && <RuleButtons target={host} rules={rules} onError={onError} />}
               </li>
             ))}
           </ul>
         </div>
       )}
     </li>
+  );
+}
+
+// Your rules: the default for destinations no rule covers, and each rule.
+function RulesPanel({ state, error, onError }: { state: NetState; error: string | null; onError: (m: string | null) => void }) {
+  const [target, setTarget] = useState("");
+  const rules = state.rules ?? {};
+  const policy = state.policy ?? "allow";
+  const entries = Object.entries(rules).sort(([a], [b]) => a.localeCompare(b));
+  const add = async (action: Rule) => {
+    const clean = target.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[/:].*$/, "");
+    const problem = await setRule(clean, action);
+    onError(problem);
+    if (!problem) setTarget("");
+  };
+  // fastembed falls back from Hugging Face to Google's storage: say so when only one is blocked.
+  const hfBlocked = ruleFor("huggingface.co", rules) && rules[ruleFor("huggingface.co", rules)!] === "block";
+  const gcsOpen = !ruleFor("storage.googleapis.com", rules) ? policy === "allow" : rules[ruleFor("storage.googleapis.com", rules)!] === "allow";
+  return (
+    <Panel id="net-rules" title="Rules" icon="shield" count={entries.length} subtitle="Allow or block destinations; a rule covers everything under it">
+      {!state.internet && (
+        <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">Internet access is off, so everything outside is refused, whatever the rules say.</p>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-sm text-muted-foreground">Destinations without a rule</span>
+        <Segmented
+          label="Destinations without a rule"
+          value={policy}
+          options={[
+            { value: "allow", label: "Allow" },
+            { value: "block", label: "Block (allow only what I allow)" },
+          ]}
+          onChange={(v) => void setPolicy(v)}
+        />
+        <span className="text-xs text-muted-foreground">
+          {policy === "allow"
+            ? "Anything you haven't blocked may connect, as before."
+            : "Only destinations you allow may connect; cloud models and downloads need an allow rule."}
+        </span>
+      </div>
+      {entries.length > 0 && (
+        <ul aria-label="Your rules" className="flex flex-col gap-1.5">
+          {entries.map(([t]) => (
+            <li key={t} className="flex flex-wrap items-center gap-2 rounded-lg border border-muted-foreground/15 px-3 py-2">
+              <span className="min-w-0 flex-1 break-all font-mono text-sm">{t}</span>
+              <RuleButtons target={t} rules={rules} onError={onError} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          value={target}
+          onChange={(e) => setTarget(e.target.value)}
+          placeholder="example.com or an address"
+          aria-label="Destination for a new rule"
+          className="well w-full max-w-xs rounded-lg px-3 py-2 text-sm"
+        />
+        <button type="button" disabled={!target.trim()} onClick={() => void add("allow")} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
+          Allow
+        </button>
+        <button type="button" disabled={!target.trim()} onClick={() => void add("block")} className="rounded-lg bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-700 disabled:opacity-50 dark:text-amber-400">
+          Block
+        </button>
+      </div>
+      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {hfBlocked && gcsOpen && (
+        <p className="text-xs text-muted-foreground">
+          Model downloads that Hugging Face refuses can fall back to Google&apos;s storage (storage.googleapis.com). Block googleapis.com too to stop them.
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Rules cover DocuRAG&apos;s own connections. Ollama downloads models itself, so a rule here stops DocuRAG from asking it to.
+      </p>
+    </Panel>
   );
 }
 
@@ -751,6 +914,7 @@ export function NetworkPage() {
     };
   }, []);
 
+  const [ruleError, setRuleError] = useState<string | null>(null);
   const chosen = FILTERS.find(([f]) => f === filter)!;
   const shown = state ? state.events.filter((e) => chosen[2](e) && matches(e, query.trim())) : [];
   const destinations = groupDestinations(shown);
@@ -802,6 +966,8 @@ export function NetworkPage() {
               />
             </div>
 
+            <RulesPanel state={state} error={ruleError} onError={setRuleError} />
+
             <Panel id="net-destinations" title="Destinations" icon="globe" count={destinations.length} subtitle="Grouped by parent domain; open one for each address it used" actions={<LogActions state={state} />}>
               {destinations.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
@@ -810,7 +976,7 @@ export function NetworkPage() {
               ) : (
                 <ul className="flex flex-col gap-2">
                   {destinations.map((g) => (
-                    <DestinationRow key={g.parent} g={g} now={now} />
+                    <DestinationRow key={g.parent} g={g} now={now} rules={state.rules ?? {}} onError={setRuleError} />
                   ))}
                 </ul>
               )}
