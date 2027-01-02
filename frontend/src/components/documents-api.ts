@@ -55,6 +55,37 @@ export async function uploadPdfs(files: File[], options: { stripMetadata?: boole
   return { results: data.results, files: data.files };
 }
 
+// A file already in the library: the same name (identical or not), or the same
+// contents under another name, plus a free name for keeping both.
+export type Conflict = { exists: boolean; identical: boolean; identicalTo: string[]; copyName: string };
+
+async function sha256(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Which of these files are already in the library (checked by name and by
+// contents, in this browser and the engine; nothing is saved).
+export async function checkDocuments(files: File[]): Promise<Map<string, Conflict>> {
+  const hashed = await Promise.all(files.map(async (f) => ({ name: f.name, sha256: await sha256(f) })));
+  const res = await fetch(`${API_URL}/documents/check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ files: hashed }) });
+  if (!res.ok) throw new Error(await errorText(res));
+  const out = new Map<string, Conflict>();
+  for (const r of (await res.json()).results as { name: string; exists: boolean; identical: boolean; identical_to: string[]; copy_name: string }[]) {
+    if (r.exists || r.identical_to.length) out.set(r.name, { exists: r.exists, identical: r.identical, identicalTo: r.identical_to, copyName: r.copy_name });
+  }
+  return out;
+}
+
+// What to do with a file that's already there.
+export type ConflictChoice = "existing" | "replace" | "copy" | "skip";
+
+export function describeConflict(c: Conflict): string {
+  if (c.identical) return "is already in your library, identical";
+  if (c.exists) return `is already in your library, with different contents${c.identicalTo.length ? ` (the same contents are in ${c.identicalTo[0]})` : ""}`;
+  return `has the same contents as ${c.identicalTo[0]}, already in your library`;
+}
+
 export async function deleteDocument(name: string): Promise<DocFile[]> {
   const res = await fetch(`${API_URL}/documents/${encodeURIComponent(name)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(await errorText(res));

@@ -24,6 +24,7 @@ P.S. File contains 3 sections, 23 classes, and 66 functions.
 
 
 import asyncio
+from pathlib import Path
 import hashlib
 import contextlib
 import importlib.util
@@ -220,6 +221,21 @@ class ExportRequest(BaseModel):
     title: str = Field("Chat", max_length=300)
     messages: List[ExportMessage] = Field(..., min_length=1, max_length=2000)
     exported: Optional[str] = Field(None, max_length=80) # when it was exported, written by the browser; only if the user chose times in exports
+
+# CLASS 13b
+class CheckFile(BaseModel):
+    """A file about to be added: its name and SHA-256, worked out in the browser."""
+
+    name: str = Field(..., max_length=300)
+    sha256: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+
+
+# CLASS 13c
+class CheckRequest(BaseModel):
+    """Body for POST /documents/check."""
+
+    files: List[CheckFile] = Field(..., min_length=1, max_length=100)
+
 
 # CLASS 14
 class ViewRequest(BaseModel):
@@ -640,6 +656,38 @@ def get_stats():
 
 
 # FUNCTION 14
+@app.post("/documents/check")
+def check_documents(req: CheckRequest):
+    """
+    Before adding files, says which are already in the library: a file of the
+    same name (identical or not), or the same contents under another name, and
+    a free name for keeping both. Nothing is saved.
+
+    Returns:
+        {"results": [{"name", "exists", "identical", "identical_to": [...], "copy_name"}]}
+    """
+
+    manifest = rag.load_manifest()
+    out = []
+    for f in req.files:
+        name = library.safe_document_name(f.name)
+        if name is None:
+            continue                                  # the upload itself will say why it's refused
+        path = rag.PDF_PATH / name
+        exists = path.is_file()
+        identical = exists and rag.sha256_file(path) == f.sha256
+        same_contents = sorted(n for n, m in manifest.items()
+                               if n != name and m.get("sha256") == f.sha256 and (rag.PDF_PATH / n).is_file())
+        stem, suffix = Path(name).stem, Path(name).suffix
+        k = 2
+        while (rag.PDF_PATH / f"{stem} ({k}){suffix}").exists():
+            k += 1
+        out.append({"name": name, "exists": exists, "identical": identical, "identical_to": same_contents,
+                    "copy_name": f"{stem} ({k}){suffix}"})
+
+    return {"results": out}
+
+
 @app.post("/documents")
 def upload_documents(files: List[UploadFile] = File(...),
                      strip_metadata: bool = Query(False, description="Remove metadata from each file before it's indexed")):
