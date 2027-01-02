@@ -9,7 +9,7 @@ import { API_URL, PROVIDER_LABEL, useChat } from "./chat-context";
 import { accessKey, KEY_HEADER } from "./access";
 import { Icon } from "./icons";
 import { useNetwork } from "./network";
-import { announceSection, Segmented, SwitchRow } from "./ui-controls";
+import { announceSection, Segmented, SwitchRow, useDisarm } from "./ui-controls";
 import Link from "next/link";
 
 type KeyRow = { provider: string; name: string; variable: string; source: "store" | "env" | "environment" | null; ends: string | null; overrides_env: boolean };
@@ -88,6 +88,7 @@ function LocalModels() {
   const [list, setList] = useState<{ reachable: boolean; models: LocalModel[]; reason?: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  useDisarm(confirm !== null, () => setConfirm(null));
   const [error, setError] = useState<string | null>(null);
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
@@ -324,7 +325,7 @@ function LocalModels() {
                 </p>
               </div>
               {confirm === m.model ? (
-                <span className="flex items-center gap-2 text-xs">
+                <span data-armed className="flex items-center gap-2 text-xs">
                   <button type="button" onClick={() => void act(m.model, "remove")} className="rounded-md bg-amber-500/15 px-2 py-1 font-semibold text-amber-700 dark:text-amber-400">
                     Delete {gb(m.disk)}?
                   </button>
@@ -661,6 +662,7 @@ function KeyCard({ row, store, onChange, onReplace }: { row: KeyRow; store: stri
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  useDisarm(confirm, () => setConfirm(false));
   const [howTo, setHowTo] = useState(false);
 
   // A shown key hides itself again after REVEAL_SECONDS (one timer, from the moment it was shown).
@@ -757,7 +759,7 @@ function KeyCard({ row, store, onChange, onReplace }: { row: KeyRow; store: stri
           </p>
         </div>
         {confirm ? (
-          <span className="flex items-center gap-2 text-xs">
+          <span data-armed className="flex items-center gap-2 text-xs">
             <button type="button" onClick={() => void remove()} className="rounded-md bg-amber-500/15 px-2 py-1 font-semibold text-amber-700 dark:text-amber-400">
               {row.source === "env" ? "Remove from .env?" : "Remove it?"}
             </button>

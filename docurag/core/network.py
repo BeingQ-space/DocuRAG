@@ -31,7 +31,7 @@ Code with its own network stack (such as the Rust downloader some Hugging Face
 versions use) isn't seen by a Python-level guard; the operating system's view
 of this process's connections (os_view) shows those too.
 
-P.S. File contains 3 sections, 1 class, and 32 functions.
+P.S. File contains 3 sections, 1 class, and 33 functions.
 """
 
 
@@ -573,7 +573,17 @@ def dns_servers():
     """The DNS servers the system uses: from macOS's resolver, else /etc/resolv.conf."""
 
     found = []
-    if sys.platform == "darwin":
+    if sys.platform == "win32":
+        try:
+            import subprocess
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "(Get-DnsClientServerAddress).ServerAddresses"],
+                                 capture_output=True, text=True, timeout=5,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            found = windows_dns(out)
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
         try:
             import subprocess
             out = subprocess.run(["scutil", "--dns"], capture_output=True, text=True, timeout=3).stdout
@@ -596,6 +606,23 @@ def dns_servers():
 
 
 # FUNCTION 31
+def windows_dns(text):
+    """The DNS servers in PowerShell's list (one address per line), each once, without link-local ones."""
+
+    out = []
+    for line in (text or "").splitlines():
+        value = line.strip()
+        try:
+            ip = ipaddress.ip_address(value.split("%")[0])
+        except ValueError:
+            continue
+        if not ip.is_link_local and value not in out:
+            out.append(value)
+
+    return out
+
+
+# FUNCTION 32
 def public_ip():
     """
     Your public address, as websites see it. Only by asking an outside service
@@ -622,7 +649,7 @@ def public_ip():
     return address
 
 
-# FUNCTION 32
+# FUNCTION 33
 def summary():
     """Counts for the header indicator and the Network view."""
 

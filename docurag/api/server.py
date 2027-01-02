@@ -333,6 +333,8 @@ async def _lifespan(app_):
 
     access.lock_down()
     access.key()
+    from .. import desktop
+    desktop.announce_ready()                          # the desktop app waits for this line
     yield
 
 
@@ -388,7 +390,8 @@ class IncomingLog:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],  # the web app
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000",   # the web app in a browser
+                   "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"],  # the desktop app (macOS/Linux, Windows)
     allow_methods=["*"],
     allow_headers=["*"],
 )

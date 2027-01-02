@@ -122,6 +122,9 @@ export function TerminalThread() {
             {scopeChanges.has(i) && (i > 0 || scopeChanges.get(i)) && (
               <div className="text-accent"># asking within {scopeChanges.get(i) ? scopeLabel(scopeChanges.get(i)!) : "all documents"}</div>
             )}
+            {m.role === "user" && m.files && (
+              <div className="text-muted-foreground"># added {m.files.join(", ")}</div>
+            )}
             {m.role === "user" ? (
               <div id={`q-${m.versionId}`} className={`whitespace-pre-wrap rounded transition-colors duration-300 ${glow("question", m.versionId)}`}>
                 <Prompt />

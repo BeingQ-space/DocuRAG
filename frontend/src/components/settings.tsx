@@ -1,18 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { scrollWithin } from "./scroll";
 import { useTheme } from "next-themes";
 import pkg from "../../package.json";
 import { API_URL, useChat } from "./chat-context";
 import { formatBytes, usageStats } from "./insights";
-import { announceSection, flash, Panel, Popover, reducedMotion, Segmented, SwitchRow } from "./ui-controls";
+import { announceSection, flash, Panel, Popover, reducedMotion, Segmented, SwitchRow, useDisarm } from "./ui-controls";
 import { Icon } from "./icons";
-import { formatWhen, timeZones } from "./dates";
+import { formatWhen, useTimeZones } from "./dates";
 import { num, regionName, REGIONS } from "./locale";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
 import { AccessSettings } from "./access-notice";
+import { useApiUrl } from "./access";
 import { InstructionsSetting } from "./instructions-setting";
 import { ModelsAndKeys } from "./models-keys";
 
@@ -190,6 +191,7 @@ function JumpMenu({ order }: { order: string[] }) {
 }
 
 export function Settings() {
+  const apiUrl = useApiUrl();
   const { conversations, activeId, importChats, clearChats, prefs, setPref, view, setView, renderMarkdown, setRenderMarkdown, touchSection } =
     useChat();
   // The order is taken when the page opens or a new order is picked, then kept
@@ -214,7 +216,10 @@ export function Settings() {
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheNote, setCacheNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirmCache, setConfirmCache] = useState(false);
-  const zones = useMemo(() => timeZones(), []);
+  useDisarm(confirmClear, () => setConfirmClear(false));
+  useDisarm(confirmRebuild, () => setConfirmRebuild(false));
+  useDisarm(confirmCache, () => setConfirmCache(false));
+  const zones = useTimeZones();
 
   async function loadCache() {
     try {
@@ -622,6 +627,12 @@ export function Settings() {
               <dt className="text-muted-foreground">OCR</dt>
               <dd className="font-semibold">{ocr}</dd>
             </dl>
+            <SwitchRow
+              label="Remove metadata when adding files"
+              checked={prefs.stripMetadata}
+              onChange={(v) => setPref("stripMetadata", v)}
+              hint="Before a file is stored and indexed: the author, software, and dates of PDFs and Word files, and the camera, date taken, and GPS location of photos. The contents stay as they are; password-protected PDFs are left alone. Each upload says what was removed."
+            />
             <p className="text-xs text-muted-foreground">
               Chunking, embeddings, search, and OCR are set in the .env file; changing chunking or the embedding model rebuilds the index automatically. Rebuild after changing OCR.
             </p>
@@ -632,6 +643,7 @@ export function Settings() {
               <button
                 type="button"
                 disabled={!!indexBusy || api !== "ok"}
+                data-armed={confirmRebuild || undefined}
                 onClick={() => void indexAction("rebuild")}
                 className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition active:scale-95 disabled:opacity-50 ${
                   confirmRebuild ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "text-muted-foreground hover:text-foreground"
@@ -689,9 +701,23 @@ export function Settings() {
               </ul>
             )}
             <div className="flex flex-wrap gap-2">
+              {cacheItems !== null && cacheItems.some((it) => it.count > 0) && (
+                <button
+                  type="button"
+                  disabled={cacheBusy}
+                  onClick={() => {
+                    const all = cacheItems.filter((it) => it.count > 0).map((it) => it.key);
+                    setCachePick(all.every((k) => cachePick.includes(k)) ? [] : all);
+                  }}
+                  className="rounded-lg px-3.5 py-2 text-sm font-semibold text-muted-foreground hover:text-foreground disabled:opacity-50"
+                >
+                  {cacheItems.filter((it) => it.count > 0).every((it) => cachePick.includes(it.key)) ? "Select none" : "Select all"}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={cacheBusy || cachePick.length === 0}
+                data-armed={confirmCache || undefined}
                 onClick={() => void clearCache()}
                 className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition active:scale-95 disabled:opacity-50 ${
                   confirmCache ? "bg-red-500/15 text-red-500" : "border border-accent/30 bg-accent/10 text-accent"
@@ -781,6 +807,7 @@ export function Settings() {
               <button
                 type="button"
                 onClick={deleteAll}
+                data-armed={confirmClear || undefined}
                 disabled={usage.chats === 0}
                 className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition active:scale-95 disabled:opacity-50 ${
                   confirmClear ? "bg-red-500/15 text-red-500" : "text-muted-foreground hover:text-red-500"
@@ -807,11 +834,11 @@ export function Settings() {
                   aria-hidden="true"
                   className={`h-2 w-2 rounded-full ${api === "ok" ? "bg-accent" : api === "down" ? "bg-red-500" : "bg-muted-foreground"}`}
                 />
-                {API_URL} {api === "ok" ? "(connected)" : api === "down" ? "(not reachable)" : ""}
+                {apiUrl} {api === "ok" ? "(connected)" : api === "down" ? "(not reachable)" : ""}
               </dd>
             </dl>
             <div className="flex flex-wrap gap-2">
-              <a href={`${API_URL}/docs`} target="_blank" rel="noreferrer" className={button}>
+              <a href={`${apiUrl}/docs`} target="_blank" rel="noreferrer" className={button}>
                 API documentation
               </a>
               <a href="https://github.com/BeingQ-space/DocuRAG" target="_blank" rel="noreferrer" className={button}>

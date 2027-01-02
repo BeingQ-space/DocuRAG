@@ -1714,7 +1714,13 @@ def message_text(resp):
 
     content = getattr(resp, "content", "")
     if isinstance(content, list):
-        content = "".join(b.get("text", "") if isinstance(b, dict) else getattr(b, "text", "")
+        # A streamed reply added up from pieces of different shapes mixes plain
+        # strings with blocks (["Yes", " it is", {"type": "tool_use", ...}] or
+        # ["the whole answer"] after a last empty piece): keep the strings too.
+        content = "".join(b if isinstance(b, str)
+                          else b.get("text", "") if isinstance(b, dict) and b.get("type", "text") == "text"
+                          else "" if isinstance(b, dict)
+                          else getattr(b, "text", "")
                           for b in content)
 
     return str(content).strip()

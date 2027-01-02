@@ -3,6 +3,7 @@
 // Shown when the API refuses this browser's access key: how to get back in.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { accessRefused, API_URL, setAccessKey, subscribeAccess } from "./access";
+import { useDisarm } from "./ui-controls";
 
 export function AccessNotice() {
   const refused = useSyncExternalStore(subscribeAccess, accessRefused, () => false);
@@ -51,6 +52,7 @@ export function AccessNotice() {
 // Settings > Privacy: the access key, and whether DocuRAG's files are yours alone.
 export function AccessSettings() {
   const [confirm, setConfirm] = useState(false);
+  useDisarm(confirm, () => setConfirm(false));
   const [keyNote, setKeyNote] = useState<string | null>(null);
   const [exposed, setExposed] = useState<string[] | null>(null);
   const [filesNote, setFilesNote] = useState<string | null>(null);
@@ -102,7 +104,7 @@ export function AccessSettings() {
         <span className="text-xs text-muted-foreground">
           Every request to DocuRAG&apos;s API needs its key, and this browser has it, so other programs and accounts on this machine can&apos;t read your documents or activity. Make a new one if you think someone else got it; other browsers then need the new link.
         </span>
-        <button type="button" onClick={() => void newKey()} className={`w-fit rounded-lg px-3 py-1.5 text-xs font-semibold ${confirm ? "bg-red-500/15 text-red-500" : "border border-accent/30 bg-accent/10 text-accent"}`}>
+        <button type="button" data-armed={confirm || undefined} onClick={() => void newKey()} className={`w-fit rounded-lg px-3 py-1.5 text-xs font-semibold ${confirm ? "bg-red-500/15 text-red-500" : "border border-accent/30 bg-accent/10 text-accent"}`}>
           {confirm ? "Click again to make a new key" : "Make a new key"}
         </button>
         {keyNote && <span role="status" className="text-xs text-muted-foreground">{keyNote}</span>}

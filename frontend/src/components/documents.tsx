@@ -17,7 +17,7 @@ import {
 } from "./documents-api";
 import { Collections } from "./collections";
 import { useChat } from "./chat-context";
-import { Panel, Popover, Segmented } from "./ui-controls";
+import { Panel, Popover, Segmented, useDisarm } from "./ui-controls";
 import { formatWhen } from "./dates";
 import { useNow } from "./time-ago";
 import { formatBytes } from "./insights";
@@ -108,6 +108,7 @@ function ProtectForm({
   const [confirmPw, setConfirmPw] = useState("");
   const [current, setCurrent] = useState("");
   const [armed, setArmed] = useState(false);
+  useDisarm(armed, () => setArmed(false));
   const needsCurrent = file.password_protected || file.status === "locked";
   const mismatch = confirmPw !== "" && password !== confirmPw;
   const ready = password !== "" && password === confirmPw && (!needsCurrent || current !== "");
@@ -186,6 +187,7 @@ function ProtectForm({
       {mismatch && <p className="text-xs text-red-500">The passwords don&apos;t match.</p>}
       <button
         type="submit"
+        data-armed={armed || undefined}
         disabled={busy || !ready}
         className={`self-start rounded-lg px-3.5 py-2 text-sm font-semibold transition active:scale-95 disabled:opacity-50 ${
           armed ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "bg-accent text-on-accent"
@@ -208,6 +210,7 @@ export function Documents() {
   const [results, setResults] = useState<UploadResult[] | null>(null);
   const [dragging, setDragging] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
+  useDisarm(confirm !== null, () => setConfirm(null));
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const [protecting, setProtecting] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -255,8 +258,9 @@ export function Documents() {
   function upload(list: File[]) {
     if (list.length === 0) return;
     setResults(null);
-    void run(`Uploading and indexing ${list.length} PDF${list.length === 1 ? "" : "s"}... big files take a while`, async () => {
-      const r = await uploadPdfs(list);
+    const strip = prefs.stripMetadata;
+    void run(`${strip ? "Removing metadata, then indexing" : "Uploading and indexing"} ${list.length} file${list.length === 1 ? "" : "s"}... big files take a while`, async () => {
+      const r = await uploadPdfs(list, { stripMetadata: strip });
       if (withDates) await refresh();
       else setFiles(r.files);
       setResults(r.results);
@@ -383,6 +387,7 @@ export function Documents() {
                     <span className={RESULT_TONE[r.status]}>
                       {r.status === "indexed" ? `indexed, ${(r.chunks == null ? "" : num(r.chunks))} chunks` : `${r.status}: ${r.reason}`}
                     </span>
+                    {r.metadata && <span className="block text-xs text-muted-foreground">{r.metadata.summary}</span>}
                   </li>
                 ))}
               </ul>
@@ -580,6 +585,7 @@ export function Documents() {
                         <button
                           type="button"
                           disabled={!!busy}
+                          data-armed={confirm === f.name || undefined}
                           onClick={() => remove(f.name)}
                           className={`whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold transition-colors duration-200 disabled:opacity-50 ${
                             confirm === f.name ? "bg-red-500/15 text-red-500" : "text-muted-foreground hover:text-red-500"

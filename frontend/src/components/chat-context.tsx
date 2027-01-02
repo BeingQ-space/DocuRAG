@@ -111,6 +111,7 @@ export type Version = {
   memory: boolean; // whether conversation memory was on when it was sent
   freeform?: boolean; // asked in Freeform mode (the model's own knowledge, no files)
   scope?: ChatScope | null; // the documents it was asked within (none: the whole library)
+  files?: string[]; // files added from the chat just before this question
   askedAt?: number; // ms since epoch; missing on chats saved before timestamps
   answeredAt?: number;
   reply: Reply | null;
@@ -145,6 +146,7 @@ export type Conversation = {
   root: Turn | null;
   freeform?: boolean; // Freeform mode
   scope?: ChatScope | null; // ask within these documents only
+  pendingFiles?: string[]; // files added from the chat, shown above the composer until the next question
 };
 
 // The flat list the views render: the versions currently shown, top to bottom.
@@ -159,6 +161,7 @@ export type Message =
       memory: boolean;
       freeform?: boolean; // asked in Freeform mode
       scope?: ChatScope | null; // the documents it was asked within
+      files?: string[]; // files added from the chat just before it
       at?: number; // when it was asked
     }
   | ({ versionId: string; turnId: string; at?: number } & Reply); // at: when the reply arrived
@@ -195,6 +198,9 @@ type ChatState = {
   setFreeform: (value: boolean) => void;
   scope: ChatScope | null; // the documents the open chat asks within
   setScope: (value: ChatScope | null) => void;
+  pendingFiles: string[]; // files added from the chat, waiting for the next question
+  addPendingFiles: (names: string[]) => void;
+  removePendingFile: (name: string) => void;
   collections: Collection[] | null; // null until they've been loaded
   reloadCollections: () => void;
   importChats: (raw: unknown) => number; // merges a backup; returns chats added, throws if it isn't one
@@ -229,7 +235,7 @@ type ChatState = {
   setSmallTalk: (value: boolean) => void;
   focus: Focus | null; // a message to scroll to and highlight (from search)
   reveal: (chatId: string, versionId: string, role: "question" | "answer") => void;
-  send: (question: string) => Promise<void>;
+  send: (question: string, extra?: { files?: string[]; scope?: ChatScope | null }) => Promise<void>;
   stop: () => void; // cancel the answer being waited for
   editQuestion: (turnId: string, text: string) => Promise<void>;
   retry: (turnId: string) => Promise<void>; // ask the shown question again as a new version
@@ -278,6 +284,7 @@ export function pathMessages(root: Turn | null): Message[] {
       memory: version.memory,
       freeform: version.freeform,
       scope: version.scope ?? null,
+      files: version.files?.length ? version.files : undefined,
       at: version.askedAt,
     });
     if (version.reply) out.push({ ...version.reply, versionId: version.id, turnId: turn.id, at: version.answeredAt });
@@ -518,6 +525,9 @@ export type Settings = {
   copyAnswer: "answer" | "sources" | "details"; // what the copy button under an answer copies
   showMyAddresses: boolean; // Network tab: this machine's addresses, DNS, and public address (hidden by default)
   showConnectionAddresses: boolean; // Network tab: the addresses DocuRAG connected to (shown by default)
+  stripMetadata: boolean; // remove author, software, dates, camera, and location details from files as they're added
+  chatSort: "newest" | "active" | "oldest" | "az"; // order of the sidebar's chat list
+  chatFilter: { mode: "all" | "sourced" | "freeform"; model: string | null; withFiles: boolean }; // which chats the list shows
   showActivity: boolean; // questions-per-day chart on Insights (off by default)
   showSystemDetails: boolean; // platform, Python version, hardware on Insights
   showMessageTimes: boolean; // "5 minutes ago" on hover under messages
@@ -568,6 +578,9 @@ const DEFAULT_SETTINGS: Settings = {
   copyAnswer: "sources",
   showMyAddresses: false,
   showConnectionAddresses: true,
+  stripMetadata: false,
+  chatSort: "newest",
+  chatFilter: { mode: "all", model: null, withFiles: false },
   showActivity: false,
   showSystemDetails: true,
   showMessageTimes: true,
@@ -678,6 +691,13 @@ export function reviveSettings(raw: unknown): Settings | null {
     copyAnswer: r.copyAnswer === "answer" || r.copyAnswer === "details" || r.copyAnswer === "sources" ? r.copyAnswer : DEFAULT_SETTINGS.copyAnswer,
     showMyAddresses: bool(r.showMyAddresses, DEFAULT_SETTINGS.showMyAddresses),
     showConnectionAddresses: bool(r.showConnectionAddresses, DEFAULT_SETTINGS.showConnectionAddresses),
+    stripMetadata: bool(r.stripMetadata, DEFAULT_SETTINGS.stripMetadata),
+    chatSort: r.chatSort === "active" || r.chatSort === "oldest" || r.chatSort === "az" ? r.chatSort : "newest",
+    chatFilter: {
+      mode: r.chatFilter?.mode === "sourced" || r.chatFilter?.mode === "freeform" ? r.chatFilter.mode : "all",
+      model: typeof r.chatFilter?.model === "string" ? r.chatFilter.model.slice(0, 200) : null,
+      withFiles: bool(r.chatFilter?.withFiles, false),
+    },
     showActivity: bool(r.showActivity, DEFAULT_SETTINGS.showActivity),
     showSystemDetails: bool(r.showSystemDetails, DEFAULT_SETTINGS.showSystemDetails),
     showMessageTimes: bool(r.showMessageTimes, DEFAULT_SETTINGS.showMessageTimes),
@@ -977,7 +997,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     abort.current?.abort();
   }
 
-  async function send(raw: string) {
+  async function send(raw: string, extra: { files?: string[]; scope?: ChatScope | null } = {}) {
     setInspected(null); // the rail follows the new answer
     const question = raw.trim();
     if (!question || pending) return;
@@ -985,19 +1005,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const versionId = makeId("v");
     const history = memory ? historyBefore(active.root, null, settings.memoryTurns) : [];
     const freeform = !!active.freeform;
+    const attached = [...new Set([...(active.pendingFiles ?? []), ...(extra.files ?? [])])];
+    const files = attached.length ? attached : undefined;
+    const scope = extra.scope !== undefined ? extra.scope : chatScope(active); // attached files can narrow this one question
     const turn: Turn = {
       id: makeId("t"),
-      versions: [{ id: versionId, question, memory, freeform, scope: chatScope(active), askedAt: Date.now(), reply: null, result: null, next: null }],
+      versions: [{ id: versionId, question, memory, freeform, scope, files, askedAt: Date.now(), reply: null, result: null, next: null }],
       active: 0,
     };
     setConversations((cs) =>
       cs.map((c) =>
         c.id === chatId
-          ? { ...c, title: c.root ? c.title : question.slice(0, 40), root: appendTurn(c.root, turn) }
+          ? { ...c, title: c.root ? c.title : question.slice(0, 40), root: appendTurn(c.root, turn), pendingFiles: [] }
           : c
       )
     );
-    await ask(chatId, versionId, question, history, freeform, chatScope(active));
+    await ask(chatId, versionId, question, history, freeform, scope);
   }
 
   // Saves the edit as a new version of that question and asks it. Earlier
@@ -1010,10 +1033,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const versionId = makeId("v");
     const history = memory ? historyBefore(active.root, turnId, settings.memoryTurns) : [];
     const freeform = !!active.freeform;
+    const files = activePath(active.root).find((p) => p.turn.id === turnId)?.version.files; // added before this question
     updateRoot(chatId, (r) =>
       updateTurn(r, turnId, (t) => ({
         ...t,
-        versions: [...t.versions, { id: versionId, question, memory, freeform, scope: chatScope(active), askedAt: Date.now(), reply: null, result: null, next: null }],
+        versions: [...t.versions, { id: versionId, question, memory, freeform, scope: chatScope(active), files, askedAt: Date.now(), reply: null, result: null, next: null }],
         active: t.versions.length,
       }))
     );
@@ -1072,6 +1096,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setFreeform: (v) => setConversations((cs) => cs.map((c) => (c.id === active.id ? { ...c, freeform: v } : c))),
         scope: chatScope(active),
         setScope: (v) => setConversations((cs) => cs.map((c) => (c.id === active.id ? { ...c, scope: v } : c))),
+        pendingFiles: active.pendingFiles ?? [],
+        addPendingFiles: (names) =>
+          setConversations((cs) =>
+            cs.map((c) => (c.id === active.id ? { ...c, pendingFiles: [...new Set([...(c.pendingFiles ?? []), ...names])] } : c))
+          ),
+        removePendingFile: (name) =>
+          setConversations((cs) =>
+            cs.map((c) => (c.id === active.id ? { ...c, pendingFiles: (c.pendingFiles ?? []).filter((n) => n !== name) } : c))
+          ),
         collections,
         reloadCollections: () => setCollectionsVersion((n) => n + 1),
         importChats,
