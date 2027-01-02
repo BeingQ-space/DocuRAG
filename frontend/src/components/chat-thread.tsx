@@ -1,5 +1,6 @@
 "use client";
 
+import { duration, num } from "./locale";
 import {
   Fragment,
   useEffect,
@@ -17,14 +18,18 @@ import {
   modeSwitches,
   modelLabel,
   modelSwitches,
+  scopeLabel,
+  scopeSwitches,
   useChat,
   type AnswerMeta,
-  type Citation,
+  type ChatScope,
 } from "./chat-context";
 import type { CitationCheck } from "./citation-check";
 import { CopyButton, ICON_BUTTON } from "./copy-button";
 import { DOCUMENT_ACCEPT, uploadPdfs, uploadSummary } from "./documents-api";
 import { TimeAgo } from "./time-ago";
+import type { WhenPrefs } from "./dates";
+import { answerCopy } from "./copy-text";
 
 // Message actions (time, copy, edit, retry) fade in on hover or keyboard focus.
 // On touch screens there's no hover, so they simply stay visible.
@@ -78,12 +83,6 @@ function tokenCount(meta: AnswerMeta): number | null {
   return (meta.inputTokens ?? 0) + (meta.outputTokens ?? 0);
 }
 
-// The answer plus the sources it cited, so a pasted copy stays verifiable.
-function copyTextFor(content: string, citations: Citation[]): string {
-  if (citations.length === 0) return content;
-  return `${content}\n\n${citations.map((c) => `[${c.index}] ${c.label}`).join("\n")}`;
-}
-
 // Which model answered (as the provider reported it), tokens, load time, speed.
 function AnswerFooter({
   meta,
@@ -93,6 +92,7 @@ function AnswerFooter({
   retryDisabled,
   details,
   times,
+  when,
 }: {
   meta: AnswerMeta;
   copyText: string;
@@ -101,6 +101,7 @@ function AnswerFooter({
   retryDisabled: boolean;
   details: boolean; // Settings > Appearance > Answer details: tokens and timing
   times: boolean; // Settings > Privacy > Message times
+  when: WhenPrefs; // Settings > Date & time
 }) {
   const tokens = details ? tokenCount(meta) : null;
   return (
@@ -115,17 +116,17 @@ function AnswerFooter({
         {meta.reportedModel ?? `${meta.model} (requested)`}
       </span>
       {tokens !== null && (
-        <span title={`${(meta.inputTokens ?? 0).toLocaleString()} in / ${(meta.outputTokens ?? 0).toLocaleString()} out`}>
-          {tokens.toLocaleString()} tokens
+        <span title={`${num(meta.inputTokens ?? 0)} in / ${num(meta.outputTokens ?? 0)} out`}>
+          {num(tokens)} tokens
         </span>
       )}
       {details && meta.loadSeconds !== null && meta.loadSeconds >= 0.5 && <span>loaded in {meta.loadSeconds}s</span>}
       {meta.route === "chat" && (
         <span title="Judged small talk or a question about DocuRAG, so no documents were searched">no search</span>
       )}
-      {details && <span>{(meta.latencyMs / 1000).toFixed(1)}s</span>}
+      {details && <span>{duration(meta.latencyMs)}</span>}
       <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
-        {times && <TimeAgo at={at} className="mr-1" />}
+        {times && <TimeAgo at={at} prefs={when} className="mr-1" />}
         <CopyButton text={copyText} label="Copy answer" />
         <RetryButton onClick={onRetry} disabled={retryDisabled} />
       </span>
@@ -165,6 +166,18 @@ function ModeMarker({ freeform }: { freeform: boolean }) {
         {freeform
           ? "Switched to Freeform: answers come from the model's own knowledge, not your files"
           : "Switched to Sourced: answers come only from your files, with citations"}
+      </span>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+    </div>
+  );
+}
+
+function ScopeMarker({ scope }: { scope: ChatScope | null }) {
+  return (
+    <div className={`flex items-center gap-3 text-xs text-muted-foreground ${APPEAR}`}>
+      <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
+      <span title={scope ? scope.documents.join(", ") : undefined}>
+        {scope ? `Asking within ${scopeLabel(scope)}` : "Asking within all documents"}
       </span>
       <span aria-hidden="true" className="h-px flex-1 bg-muted-foreground/20" />
     </div>
@@ -289,6 +302,7 @@ export function ChatThread() {
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
   const modeChanges = modeSwitches(messages);
+  const scopeChanges = scopeSwitches(messages);
   const editTurn = editing?.chatId === activeId ? editing.turnId : null;
 
   // Keep the newest message in view.
@@ -421,6 +435,7 @@ export function ChatThread() {
             {switches.has(i) && <SwitchMarker meta={switches.get(i)!} />}
             {memoryChanges.has(i) && <MemoryMarker on={memoryChanges.get(i)!} />}
             {modeChanges.has(i) && <ModeMarker freeform={modeChanges.get(i)!} />}
+            {scopeChanges.has(i) && (i > 0 || scopeChanges.get(i)) && <ScopeMarker scope={scopeChanges.get(i)!} />}
 
             {m.role === "user" && editTurn === m.turnId && editing ? (
               <div className={`flex w-full max-w-[65%] flex-col gap-2 self-end ${APPEAR}`}>
@@ -498,7 +513,7 @@ export function ChatThread() {
                     </div>
                   )}
                   <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
-                    {prefs.showMessageTimes && <TimeAgo at={m.at} className="mr-1" />}
+                    {prefs.showMessageTimes && <TimeAgo at={m.at} prefs={prefs} className="mr-1" />}
                     <CopyButton text={m.content} label="Copy question" />
                     <button
                       type="button"
@@ -545,12 +560,23 @@ export function ChatThread() {
                 {prefs.showUncitedNotes && <UncitedNote statements={m.uncited ?? []} />}
                 <AnswerFooter
                   meta={m.meta}
-                  copyText={copyTextFor(m.content, m.citations)}
+                  copyText={answerCopy(
+                    {
+                      content: m.content,
+                      citations: m.citations,
+                      meta: m.meta,
+                      within: messages[i - 1]?.role === "user" ? (messages[i - 1] as { scope?: ChatScope | null }).scope : null,
+                      uncited: m.uncited,
+                      at: m.at,
+                    },
+                    prefs
+                  )}
                   at={m.at}
                   onRetry={() => void retry(m.turnId)}
                   retryDisabled={busy}
                   details={prefs.showDetails}
                   times={prefs.showMessageTimes}
+                  when={prefs}
                 />
               </div>
             )}

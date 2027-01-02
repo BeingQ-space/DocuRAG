@@ -1,3 +1,4 @@
+import { num } from "./locale";
 import { API_URL } from "./chat-context";
 
 export type DocStatus = "indexed" | "changed" | "not_indexed" | "locked" | "missing";
@@ -102,7 +103,7 @@ export function uploadSummary(results: UploadResult[]): string {
   const chunks = added.reduce((n, r) => n + (r.chunks ?? 0), 0);
   const parts: string[] = [];
   if (added.length > 0) {
-    parts.push(`Added ${added.length} PDF${added.length === 1 ? "" : "s"} (${chunks.toLocaleString()} chunks)`);
+    parts.push(`Added ${added.length} PDF${added.length === 1 ? "" : "s"} (${num(chunks)} chunks)`);
   }
   for (const r of results.filter((x) => x.status !== "indexed"))
     parts.push(`${r.name}: ${r.status === "locked" ? "needs its password (unlock it on the Documents page)" : (r.reason ?? r.status)}`);

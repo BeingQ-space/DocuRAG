@@ -9,6 +9,7 @@ import { formatBytes, usageStats } from "./insights";
 import { flash, Panel, Popover, reducedMotion, Segmented, SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
 import { formatWhen, timeZones } from "./dates";
+import { num, regionName, REGIONS } from "./locale";
 import { searchLabel } from "./insights";
 import { InternetSwitch } from "./network";
 import { InstructionsSetting } from "./instructions-setting";
@@ -63,6 +64,7 @@ const SECTIONS: [string, string, string][] = [
   ["appearance", "Appearance", "palette"],
   ["answers", "Answers", "answers"],
   ["models", "Models & keys", "chip"],
+  ["datetime", "Date & time", "clock"],
   ["privacy", "Privacy", "shield"],
   ["documents", "Documents & index", "folder"],
   ["storage", "Storage & cache", "drive"],
@@ -296,7 +298,7 @@ export function Settings() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${res.status}).`);
       const added = data.chunks_added ?? 0;
-      setIndexNote({ text: kind === "rebuild" ? `Rebuilt: ${added.toLocaleString()} chunks.` : added ? `Added ${added.toLocaleString()} chunks.` : "Everything was already indexed." });
+      setIndexNote({ text: kind === "rebuild" ? `Rebuilt: ${num(added)} chunks.` : added ? `Added ${num(added)} chunks.` : "Everything was already indexed." });
       await loadIndex();
     } catch (e) {
       setIndexNote({ text: e instanceof Error ? e.message : String(e), error: true });
@@ -447,6 +449,18 @@ export function Settings() {
                 className="w-full max-w-sm accent-accent"
               />
             </Row>
+            <Row label="Copying an answer" hint="What the copy button under an answer puts on the clipboard. Details: the model, tokens, time taken, mode, and the documents asked within.">
+              <Segmented
+                label="Copying an answer"
+                value={prefs.copyAnswer}
+                options={[
+                  { value: "answer", label: "Answer only" },
+                  { value: "sources", label: "With sources" },
+                  { value: "details", label: "With sources and details" },
+                ]}
+                onChange={(v) => setPref("copyAnswer", v)}
+              />
+            </Row>
             <SwitchRow
               label="Show the answer as it's written"
               checked={prefs.streamText}
@@ -468,6 +482,79 @@ export function Settings() {
             <InstructionsSetting />
           </Panel>
     ),
+    datetime: (
+          <Panel id="datetime" title="Date & time" icon="clock" subtitle="How dates, times, and numbers are written everywhere in DocuRAG">
+            <SwitchRow
+              label="Show the time of day"
+              checked={prefs.showClock}
+              onChange={(v) => setPref("showClock", v)}
+              hint="Off: only how long ago, or the date. On: the exact time too, wherever a date appears."
+            />
+            <Row label="Format" hint={`Example: ${formatWhen(EXAMPLE_AT, prefs, EXAMPLE_NOW)}`}>
+              <Segmented
+                label="Date format"
+                value={prefs.dateFormat}
+                options={[
+                  { value: "relative", label: "How long ago" },
+                  { value: "date", label: "Date" },
+                  { value: "iso", label: "ISO 8601" },
+                ]}
+                onChange={(v) => setPref("dateFormat", v)}
+              />
+            </Row>
+            <Row label="Time zone">
+              <select
+                value={prefs.timeZone}
+                onChange={(e) => setPref("timeZone", e.target.value)}
+                aria-label="Time zone"
+                className="well w-full max-w-sm rounded-lg px-3 py-2 text-sm"
+              >
+                <option value="local">This computer&apos;s time zone</option>
+                {zones.map((z) => (
+                  <option key={z} value={z}>
+                    {z.replaceAll("_", " ")}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Region" hint="Date order, month style, and number separators. DocuRAG's words stay in English.">
+              <select
+                value={prefs.region}
+                onChange={(e) => setPref("region", e.target.value)}
+                aria-label="Region"
+                className="well w-full max-w-sm rounded-lg px-3 py-2 text-sm"
+              >
+                <option value="system">This computer&apos;s region</option>
+                {REGIONS.map((code) => (
+                  <option key={code} value={code}>
+                    {regionName(code)}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            {prefs.showClock && (
+              <Row label="Clock">
+                <Segmented
+                  label="Clock"
+                  value={prefs.clock}
+                  options={[
+                    { value: "region", label: "Region's" },
+                    { value: "12", label: "12-hour" },
+                    { value: "24", label: "24-hour" },
+                  ]}
+                  onChange={(v) => setPref("clock", v)}
+                />
+              </Row>
+            )}
+            <SwitchRow
+              label="Times in copies and exports"
+              checked={prefs.timesInCopies}
+              onChange={(v) => setPref("timesInCopies", v)}
+              hint="Adds when each message was sent to copied answers, copied Traces, chat downloads, PDFs, and the network log. Off by default, so what you paste or send shows no dates."
+            />
+            <p className="text-xs text-muted-foreground">Example number: {num(12345.6, 1)}</p>
+          </Panel>
+    ),
     models: (
           <Panel id="models" title="Models & keys" icon="chip" subtitle="Defaults for new chats, local models, and cloud API keys">
             <ModelsAndKeys />
@@ -480,40 +567,8 @@ export function Settings() {
               label="File dates"
               checked={prefs.showFileDates}
               onChange={(v) => setPref("showFileDates", v)}
-              hint="When each file was added, last indexed, and last modified, on the Documents page."
+              hint="When each file was added, last indexed, and last modified, on the Documents page, written as Date & time says."
             />
-            {prefs.showFileDates && (
-              <div className="flex flex-col gap-4 rounded-xl border border-muted-foreground/15 p-4">
-                <Row label="Time zone">
-                  <select
-                    value={prefs.timeZone}
-                    onChange={(e) => setPref("timeZone", e.target.value)}
-                    aria-label="Time zone"
-                    className="well w-full max-w-sm rounded-lg px-3 py-2 text-sm"
-                  >
-                    <option value="local">This browser&apos;s time zone</option>
-                    {zones.map((z) => (
-                      <option key={z} value={z}>
-                        {z.replaceAll("_", " ")}
-                      </option>
-                    ))}
-                  </select>
-                </Row>
-                <Row label="Format" hint={`Example: ${formatWhen(EXAMPLE_AT, prefs, EXAMPLE_NOW)}`}>
-                  <Segmented
-                    label="Date format"
-                    value={prefs.dateFormat}
-                    options={[
-                      { value: "relative", label: "Relative" },
-                      { value: "date", label: "Date" },
-                      { value: "datetime", label: "Date and time" },
-                      { value: "iso", label: "ISO 8601" },
-                    ]}
-                    onChange={(v) => setPref("dateFormat", v)}
-                  />
-                </Row>
-              </div>
-            )}
             <SwitchRow
               label="Activity over time"
               checked={prefs.showActivity}
@@ -544,7 +599,7 @@ export function Settings() {
           <Panel id="documents" title="Documents & index" icon="folder" subtitle="Index status, chunking, OCR, and rebuilding">
             <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
               <dt className="text-muted-foreground">Files</dt>
-              <dd className="font-semibold">{index ? `${index.pdfs_in_folder} in your library, ${index.chunks.toLocaleString()} chunks searchable` : "..."}</dd>
+              <dd className="font-semibold">{index ? `${index.pdfs_in_folder} in your library, ${num(index.chunks)} chunks searchable` : "..."}</dd>
               <dt className="text-muted-foreground">Chunking</dt>
               <dd className="font-semibold">{chunking}</dd>
               <dt className="text-muted-foreground">Embeddings</dt>

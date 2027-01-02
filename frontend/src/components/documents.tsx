@@ -1,5 +1,6 @@
 "use client";
 
+import { num } from "./locale";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   DOCUMENT_ACCEPT,
@@ -318,7 +319,7 @@ export function Documents() {
           <h2 className="text-xl font-bold">Documents</h2>
           {files && (
             <p className="text-xs text-muted-foreground">
-              {files.length} file{files.length === 1 ? "" : "s"}, {totalChunks.toLocaleString()} chunks searchable
+              {files.length} file{files.length === 1 ? "" : "s"}, {num(totalChunks)} chunks searchable
             </p>
           )}
         </div>
@@ -380,7 +381,7 @@ export function Documents() {
                   <li key={`${r.name}-${r.status}`}>
                     <span className="font-semibold">{r.name}</span>{" "}
                     <span className={RESULT_TONE[r.status]}>
-                      {r.status === "indexed" ? `indexed, ${r.chunks?.toLocaleString()} chunks` : `${r.status}: ${r.reason}`}
+                      {r.status === "indexed" ? `indexed, ${(r.chunks == null ? "" : num(r.chunks))} chunks` : `${r.status}: ${r.reason}`}
                     </span>
                   </li>
                 ))}
@@ -535,7 +536,7 @@ export function Documents() {
                           {STATUS[f.status].label}
                         </span>
                       </td>
-                      <td className="whitespace-nowrap py-2.5 pl-3 text-right tabular-nums">{f.chunks.toLocaleString()}</td>
+                      <td className="whitespace-nowrap py-2.5 pl-3 text-right tabular-nums">{num(f.chunks)}</td>
                       <td className="whitespace-nowrap py-2.5 pl-3 text-right tabular-nums">{f.size === null ? "–" : formatBytes(f.size)}</td>
                       {withDates &&
                         [f.added_at, f.indexed_at, f.modified_at].map((iso, i) => (

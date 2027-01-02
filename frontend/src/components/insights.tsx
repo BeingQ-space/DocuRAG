@@ -1,5 +1,6 @@
 "use client";
 
+import { locale, num } from "./locale";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Panel } from "./ui-controls";
 import { BarList, Columns, Donut, SplitBar, Sparkline } from "./charts";
@@ -91,7 +92,7 @@ export function formatBytes(n: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   const v = n / 1024 ** i;
-  return `${i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+  return `${i === 0 || v >= 10 ? num(v, 0) : num(v, 1)} ${units[i]}`;
 }
 
 export function formatDuration(seconds: number): string {
@@ -408,9 +409,9 @@ function IndexCard({ i }: { i?: IndexStats | Failed }) {
         <>
           <Tiles
             items={[
-              ["Chunks", i.chunks.toLocaleString()],
-              ["Files indexed", i.files_indexed.toLocaleString()],
-              ["Files in folder", i.pdfs_in_folder.toLocaleString()],
+              ["Chunks", num(i.chunks)],
+              ["Files indexed", num(i.files_indexed)],
+              ["Files in folder", num(i.pdfs_in_folder)],
               ["Index size", formatBytes(i.index_bytes)],
             ]}
           />
@@ -464,10 +465,10 @@ function UsageCard({ u, filtered }: { u: Usage; filtered: boolean }) {
     <Panel id="ins-usage" title="Your usage" icon="chart" subtitle={filtered ? "Filtered: the chats and answers that match" : "From the chats saved in this browser, every version included"}>
       <Tiles
         items={[
-          ["Chats", u.chats.toLocaleString()],
-          ["Questions", u.questions.toLocaleString()],
-          ["Answers", u.answers.toLocaleString()],
-          ["Tokens", (u.inputTokens + u.outputTokens).toLocaleString()],
+          ["Chats", num(u.chats)],
+          ["Questions", num(u.questions)],
+          ["Answers", num(u.answers)],
+          ["Tokens", num(u.inputTokens + u.outputTokens)],
         ]}
       />
       {u.models.length === 0 ? (
@@ -493,9 +494,9 @@ function UsageCard({ u, filtered }: { u: Usage; filtered: boolean }) {
                   </td>
                   <td className="py-2 text-right tabular-nums">{m.answers}</td>
                   <td className="py-2 text-right tabular-nums">
-                    {m.inputTokens.toLocaleString()} / {m.outputTokens.toLocaleString()}
+                    {num(m.inputTokens)} / {num(m.outputTokens)}
                   </td>
-                  <td className="py-2 text-right tabular-nums">{m.avgSeconds.toFixed(1)}s</td>
+                  <td className="py-2 text-right tabular-nums">{num(m.avgSeconds, 1)} s</td>
                   <td className="py-2 text-right tabular-nums">{m.coldLoads}</td>
                 </tr>
               ))}
@@ -522,7 +523,7 @@ function ModelChartCard({ u, filtered }: { u: Usage; filtered: boolean }) {
       ) : (
         <>
           <Donut label="Answers per model" parts={u.models.map((m) => ({ label: m.model, value: m.answers }))} />
-          <BarList label="Average time per answer" items={u.models.map((m) => ({ label: m.model, value: m.avgSeconds }))} format={(v) => `${v.toFixed(1)} s`} />
+          <BarList label="Average time per answer" items={u.models.map((m) => ({ label: m.model, value: m.avgSeconds }))} format={(v) => `${num(v, 1)} s`} />
         </>
       )}
     </Panel>
@@ -547,8 +548,8 @@ function HealthCard({ a, filtered }: { a: AnswerStats; filtered: boolean }) {
           />
           <Tiles
             items={[
-              ["Cited sentences checked", checked.toLocaleString()],
-              ["Answers with uncited statements", a.uncitedAnswers.toLocaleString()],
+              ["Cited sentences checked", num(checked)],
+              ["Answers with uncited statements", num(a.uncitedAnswers)],
             ]}
           />
         </>
@@ -619,8 +620,8 @@ function LibraryCard({ docs, names }: { docs: DocFile[] | null; names: boolean }
           />
           <Tiles
             items={[
-              ["Password-protected", all.filter((d) => d.password_protected).length.toLocaleString()],
-              ["Need attention", all.filter((d) => d.status !== "indexed").length.toLocaleString()],
+              ["Password-protected", num(all.filter((d) => d.password_protected).length)],
+              ["Need attention", num(all.filter((d) => d.status !== "indexed").length)],
             ]}
           />
         </>
@@ -649,7 +650,7 @@ function ActivityCard({ a, show, filtered }: { a: AnswerStats; show: boolean; fi
       next.setDate(day.getDate() + 1);
       days.push({
         label: String(day.getDate()),
-        title: day.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }),
+        title: day.toLocaleDateString(locale(), { weekday: "short", month: "short", day: "numeric" }),
         value: a.askedAt.filter((t) => t >= day.getTime() && t < next.getTime()).length,
       });
     }
@@ -834,7 +835,7 @@ export function Insights() {
             )}
           </div>
           <p className="text-[11px] text-muted-foreground">
-            {filtered ? `Showing ${usage.answers.toLocaleString()} of ${everything.answers.toLocaleString()} answers. ` : ""}Filters apply to the cards built from your chats: Your usage, Model usage, Answer health, Modes, and Activity over time.
+            {filtered ? `Showing ${num(usage.answers)} of ${num(everything.answers)} answers. ` : ""}Filters apply to the cards built from your chats: Your usage, Model usage, Answer health, Modes, and Activity over time.
           </p>
         </div>
         {/* Two independent columns: each card keeps its natural height and collapses

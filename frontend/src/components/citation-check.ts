@@ -65,6 +65,7 @@ export function citedSentences(answer: string): { sentence: string; indexes: num
     const sentence = rest
       .replace(/\s*\[\d+\]/g, "") // drop markers with the space before them ("them [5]." -> "them.")
       .replace(/^[\s*+\-•#>]+/, "")
+      .replace(/\*\*/g, "") // bold markers left inside ("Exclusion Limits:** There are...")
       .replace(/\s+/g, " ")
       .trim();
     out.push({ sentence, indexes });

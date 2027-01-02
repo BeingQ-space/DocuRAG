@@ -196,6 +196,7 @@ class ExportMessage(BaseModel):
     citations: List[Citation] = []
     model: Optional[str] = None     # the model that answered, as shown in the chat
     freeform: bool = False          # answered in Freeform mode
+    when: Optional[str] = Field(None, max_length=80) # when it was sent, already written as the user's settings say
 
 
 # CLASS 13
@@ -204,6 +205,7 @@ class ExportRequest(BaseModel):
 
     title: str = Field("Chat", max_length=300)
     messages: List[ExportMessage] = Field(..., min_length=1, max_length=2000)
+    exported: Optional[str] = Field(None, max_length=80) # when it was exported, written by the browser; only if the user chose times in exports
 
 ########################################################################
 # ___ SECTON 2: HELPERS ___
@@ -872,14 +874,15 @@ def protect_document(name: str, req: ProtectRequest):
 def export_pdf(req: ExportRequest):
     """
     The chat as a PDF download: questions, answers with their sources, and the
-    model behind each answer. No dates in the pages or the file's metadata.
+    model behind each answer. Dates appear on the pages only when the browser sends
+    them (Settings > Date & time); the file's hidden metadata never carries one.
 
     Raises:
         HTTPException: 500 if the PDF can't be made.
     """
 
     try:
-        data = export.chat_pdf(req.title, [m.model_dump() for m in req.messages])
+        data = export.chat_pdf(req.title, [m.model_dump() for m in req.messages], exported=req.exported)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Couldn't make the PDF: {e}")
 

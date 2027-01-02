@@ -208,7 +208,7 @@ def cited_sentences(answer):
         if not rest.strip():
             continue
         indexes = [int(n) for n in re.findall(r"\[(\d+)\]", rest)]
-        sentence = re.sub(r"\s+", " ", re.sub(r"^[\s*+\-•#>]+", "", re.sub(r"\s*\[\d+\]", "", rest))).strip()
+        sentence = re.sub(r"\s+", " ", re.sub(r"\*\*", "", re.sub(r"^[\s*+\-•#>]+", "", re.sub(r"\s*\[\d+\]", "", rest)))).strip()
         out.append((sentence, indexes))
 
     return [(s, i) for s, i in out if s]

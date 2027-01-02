@@ -19,14 +19,14 @@ DocuRAG answers questions from your own documents on your own machine. This page
 | Your documents | `pdf_db/` in the project folder | The files you add, as they are |
 | The search index | `chroma_db/` | The text of every passage and its embedding. Treat it like the documents themselves: text can be recovered from it |
 | Your collections | `pdf_db/collections.json` | The names you gave them and which documents are in each; no dates, and nothing about your chats |
-| The manifest | `pdf_db/manifest.json` | File names, fingerprints, and when each was added and indexed; dates are shown only if you turn them on in Settings > Privacy |
+| The manifest | `pdf_db/manifest.json` | File names, fingerprints, and when each was added and indexed; dates are shown only if you turn them on in Settings > Privacy, written as Settings > Date & time says |
 | Chats and settings (including your own instructions) | Your browser's storage, in this browser only | Never sent to the API except the conversation needed for the question you're asking; clearing the browser's site data removes them |
 | API keys | The macOS Keychain, if saved in Settings > Models & keys; otherwise `.env` in the project folder | Shown as the last four characters; the whole key only when you ask to see or copy it (it hides again after 30 seconds, and is never logged). Remove a key there, from the Keychain or from `.env` (its line is deleted, not commented out). `.env` is ignored by Git, so it's never committed |
 | Your Internet access choice | `.docurag/network.json` | Just the on or off setting; the connection log is kept in memory only |
 | Models you add from a file | Ollama's folder (`~/.ollama/models`) | A file you drop or choose goes only to DocuRAG's own server on this Mac (browsers can't share a file's location), is written briefly next to Ollama's models, and is deleted once Ollama has its copy. Nothing leaves your Mac |
 | Downloaded models | `~/.cache/docurag/models` (or `FASTEMBED_CACHE_PATH`) for embedding and reranker models; Ollama's in `~/.ollama` | Settings > Storage & cache shows and removes DocuRAG's |
 | Evaluation reports | `evals/results/` | Questions, scores, and the commit; no dates |
-| Exports you make | Where you save them | Chat transcripts and PDFs carry no dates, in their text or their file metadata |
+| Exports you make | Where you save them | Chat transcripts, PDFs, copied answers and Traces, and the network log carry no dates unless you turn on Settings > Date & time > Times in copies and exports; PDF metadata never carries one |
 
 **Password-protected files.** A password you type to open a file is used once to read it and is never stored. Protecting a file in your library encrypts the file itself; its passages remain readable in the index, which the Protect screen points out.
 

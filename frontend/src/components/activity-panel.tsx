@@ -1,10 +1,13 @@
 "use client";
 
+import { duration, num } from "./locale";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { scrollWithin } from "./scroll";
 import { SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
-import { PROVIDER_LABEL, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
+import { PROVIDER_LABEL, scopeLabel, useChat, type AskResult, type Passage, type RailTab } from "./chat-context";
+import { CopyButton } from "./copy-button";
+import { traceCopy } from "./copy-text";
 import { useTicker } from "./live-progress";
 import { stepLabel } from "./progress";
 import { fullLocation, shortLocation } from "./location";
@@ -171,7 +174,7 @@ type StepKind = "route" | "memory" | "search" | "answer" | "check" | "freeform" 
 type Step = { kind: StepKind; title: string; detail?: ReactNode; ms?: number | null; more?: ReactNode; warn?: boolean; live?: boolean /* happening now: the Trace builds while an answer is made */ };
 
 function formatMs(ms: number): string {
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+  return duration(ms);
 }
 
 function StepIcon({ kind }: { kind: StepKind }) {
@@ -253,6 +256,13 @@ function buildSteps(r: AskResult): Step[] {
   if (r.mode === "freeform") {
     steps.push({ kind: "freeform", title: "Freeform: no search", detail: "Answered from the model's own knowledge, not your files." });
   } else {
+    if (r.within) {
+      steps.push({
+        kind: "search",
+        title: `Asked within ${scopeLabel(r.within)}`,
+        detail: r.within.documents.join(", "),
+      });
+    }
     if (r.meta.route) {
       steps.push({
         kind: "route",
@@ -303,7 +313,7 @@ function buildSteps(r: AskResult): Step[] {
   }
   const final = r.trace.find((s) => s.type === "final_answer");
   const tokens = r.meta.inputTokens !== null || r.meta.outputTokens !== null
-    ? `${(r.meta.inputTokens ?? 0).toLocaleString()} in, ${(r.meta.outputTokens ?? 0).toLocaleString()} out tokens`
+    ? `${num(r.meta.inputTokens ?? 0)} in, ${num(r.meta.outputTokens ?? 0)} out tokens`
     : null;
   steps.push({
     kind: "answer",
@@ -355,7 +365,7 @@ function LiveTrace() {
 }
 
 function TraceTab({ result }: { result: AskResult | null }) {
-  const { loading } = useChat();
+  const { loading, prefs } = useChat();
   if (loading) return <LiveTrace />;
   if (!result) return <Empty />;
   const mode = result.mode === "freeform" ? "Freeform" : result.mode === "agentic" ? "Agentic" : "Single-pass";
@@ -363,7 +373,10 @@ function TraceTab({ result }: { result: AskResult | null }) {
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span className="rounded-full bg-muted-foreground/10 px-2 py-0.5 font-semibold">{mode}</span>
-        <span className="tabular-nums">Total {formatMs(result.meta.latencyMs)}</span>
+        <span className="flex items-center gap-1">
+          <span className="tabular-nums">Total {formatMs(result.meta.latencyMs)}</span>
+          <CopyButton text={traceCopy(result, prefs)} label="Copy this Trace as Markdown" />
+        </span>
       </div>
       <Timeline steps={buildSteps(result)} />
     </div>
@@ -544,7 +557,7 @@ function BackendTab({ result }: { result: AskResult | null }) {
   const tokens =
     m.inputTokens === null && m.outputTokens === null
       ? "not reported"
-      : `${(m.inputTokens ?? 0).toLocaleString()} / ${(m.outputTokens ?? 0).toLocaleString()}`;
+      : `${num(m.inputTokens ?? 0)} / ${num(m.outputTokens ?? 0)}`;
   const rows: [string, string][] = [
     ["Provider", PROVIDER_LABEL[m.provider] ?? m.provider],
     ["Model requested", m.model],
@@ -572,7 +585,7 @@ function BackendTab({ result }: { result: AskResult | null }) {
     ["Searches", String(searches)],
     ["Passages retrieved", String(result.passages.length)],
     ["Passages cited", String(result.cited.length)],
-    ["Round trip", `${(m.latencyMs / 1000).toFixed(1)}s`],
+    ["Round trip", duration(m.latencyMs)],
   ];
   return (
     <div className="flex flex-col gap-2 text-sm">

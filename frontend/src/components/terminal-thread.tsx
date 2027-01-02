@@ -1,5 +1,6 @@
 "use client";
 
+import { duration, num } from "./locale";
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { nearBottom, scrollWithin } from "./scroll";
 import {
@@ -9,6 +10,7 @@ import {
   modelLabel,
   modelSwitches,
   scopeLabel,
+  scopeSwitches,
   useChat,
   type AnswerMeta,
 } from "./chat-context";
@@ -39,12 +41,12 @@ function withMarkers(text: string) {
 function metaLine(meta: AnswerMeta, details: boolean): string {
   const parts = [meta.reportedModel ?? `${meta.model} (requested)`];
   if (details && (meta.inputTokens !== null || meta.outputTokens !== null)) {
-    parts.push(`${((meta.inputTokens ?? 0) + (meta.outputTokens ?? 0)).toLocaleString()} tokens`);
+    parts.push(`${num((meta.inputTokens ?? 0) + (meta.outputTokens ?? 0))} tokens`);
   }
   if (details && meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
   if (meta.route === "chat") parts.push("no search");
   if (meta.freeform) parts.push("freeform, not from your files");
-  if (details) parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
+  if (details) parts.push(duration(meta.latencyMs));
   return `# ${parts.join(" · ")}`;
 }
 
@@ -64,6 +66,7 @@ export function TerminalThread() {
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
   const modeChanges = modeSwitches(messages);
+  const scopeChanges = scopeSwitches(messages);
 
   // Keep the newest line in view.
   useEffect(() => {
@@ -116,6 +119,9 @@ export function TerminalThread() {
                 # switched to {modeChanges.get(i) ? "Freeform (the model's own knowledge)" : "Sourced (cited answers from your files)"}
               </div>
             )}
+            {scopeChanges.has(i) && (i > 0 || scopeChanges.get(i)) && (
+              <div className="text-accent"># asking within {scopeChanges.get(i) ? scopeLabel(scopeChanges.get(i)!) : "all documents"}</div>
+            )}
             {m.role === "user" ? (
               <div id={`q-${m.versionId}`} className={`whitespace-pre-wrap rounded transition-colors duration-300 ${glow("question", m.versionId)}`}>
                 <Prompt />
@@ -160,8 +166,8 @@ export function TerminalThread() {
           </Fragment>
         ))}
 
-        {scope && !freeform && (
-          <div className="text-muted-foreground"># asking within {scopeLabel(scope)}: {scope.documents.join(", ")}</div>
+        {scope && !freeform && !loading && (
+          <div className="text-muted-foreground"># next question asks within {scopeLabel(scope)}: {scope.documents.join(", ")}</div>
         )}
         {loading && <TerminalProgress />}
         {loading && streamed && (

@@ -1,5 +1,6 @@
 "use client";
 
+import { num } from "./locale";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { API_URL } from "./chat-context";
 import { Icon } from "./icons";
@@ -165,7 +166,7 @@ function Browse({ overview, source, setSource }: { overview: Overview | null; so
           Document
         </label>
         <select id="db-source" value={source} onChange={(e) => setSource(e.target.value)} className="well max-w-xs rounded-lg px-3 py-2 text-sm">
-          <option value="">All documents ({overview?.chunks.toLocaleString() ?? "…"} chunks)</option>
+          <option value="">All documents ({overview ? num(overview.chunks) : "…"} chunks)</option>
           {overview?.sources.map((s) => (
             <option key={s.name} value={s.name}>
               {s.name} ({s.chunks})
@@ -193,7 +194,7 @@ function Browse({ overview, source, setSource }: { overview: Overview | null; so
               ? "Loading..."
               : total === 0
                 ? "No chunks match."
-                : `${(offset + 1).toLocaleString()}–${Math.min(offset + PAGE_SIZE, total).toLocaleString()} of ${total.toLocaleString()} chunks`}
+                : `${num(offset + 1)}–${num(Math.min(offset + PAGE_SIZE, total))} of ${num(total)} chunks`}
         </span>
         {total > PAGE_SIZE && (
           <span className="flex items-center gap-1">
@@ -339,7 +340,7 @@ export function Database() {
 
   const tiles: [string, string, string][] = overview
     ? [
-        ["database", "Chunks", overview.chunks.toLocaleString()],
+        ["database", "Chunks", num(overview.chunks)],
         ["library", "Documents", String(overview.sources.length)],
         ["chip", "Vector size", overview.dimension ? `${overview.dimension}` : "–"],
         ["activity", "Distance", overview.distance === "l2" ? "L2 (squared)" : overview.distance],
@@ -464,7 +465,7 @@ export function Database() {
                         <span className="truncate font-semibold" title={s.name}>
                           {s.name}
                         </span>
-                        <span className="flex-shrink-0 tabular-nums text-muted-foreground">{s.chunks.toLocaleString()}</span>
+                        <span className="flex-shrink-0 tabular-nums text-muted-foreground">{num(s.chunks)}</span>
                       </span>
                       <span className="mt-1.5 block h-1.5 rounded-full bg-muted-foreground/10">
                         <span className="block h-1.5 rounded-full bg-accent" style={{ width: `${(s.chunks / max) * 100}%` }} />

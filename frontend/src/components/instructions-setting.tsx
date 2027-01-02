@@ -2,6 +2,7 @@
 
 // Settings > Answers: your own instructions to the model, added to DocuRAG's or
 // replacing them (Sourced single-pass answers; elsewhere they're added).
+import { num } from "./locale";
 import { useState } from "react";
 import { API_URL, useChat } from "./chat-context";
 import { Segmented } from "./ui-controls";
@@ -61,7 +62,7 @@ export function InstructionsSetting() {
           />
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <span className="tabular-nums text-muted-foreground">
-              {text.length.toLocaleString()} / {MAX.toLocaleString()}
+              {num(text.length)} / {num(MAX)}
             </span>
             {mode === "replace" && (
               <button type="button" onClick={() => void startFromDocuRAG()} disabled={loading} className="font-semibold text-accent disabled:opacity-50">

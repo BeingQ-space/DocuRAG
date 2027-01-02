@@ -2,9 +2,11 @@
 
 // The network guard in the app: the Internet access switch (Settings > Privacy),
 // the header indicator, and the Network card (Insights), all from GET /network.
+import { num } from "./locale";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { API_URL } from "./chat-context";
+import { API_URL, useChat, type Settings } from "./chat-context";
+import { copyWhen, formatWhen } from "./dates";
 import { Icon } from "./icons";
 import { announceSection, Panel, Popover, SwitchRow } from "./ui-controls";
 
@@ -91,19 +93,13 @@ export function useNetwork() {
   return { state, error, setInternet };
 }
 
-function ago(at: number, now: number): string {
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  if (s < 5) return "just now";
-  if (s < 60) return `${s} s ago`;
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  return `${Math.round(s / 3600)} h ago`;
-}
 
 const isLocalAddress = (a: string) => a.startsWith("127.") || a.startsWith("::1") || a.startsWith("[::1]");
 
 // Header: "Online" or "Offline" with this session's outside activity. Opens a
 // compact summary: the switch, counts, the latest events, and a way to the Network view.
 export function NetworkIndicator() {
+  const { prefs } = useChat();
   const { state } = useNetwork();
   const [open, setOpen] = useState(false);
   const [openedAt, setOpenedAt] = useState<number | null>(null);
@@ -217,7 +213,7 @@ export function NetworkIndicator() {
                       <Icon name={look.icon} size={13} />
                     </span>
                     <span className="min-w-0 flex-1 truncate">{look.title}</span>
-                    <span className="flex-shrink-0 tabular-nums text-muted-foreground">{openedAt === null ? "" : ago(e.at, openedAt)}</span>
+                    <span className="flex-shrink-0 tabular-nums text-muted-foreground">{openedAt === null ? "" : formatWhen(e.at, prefs, openedAt)}</span>
                   </p>
                 );
               })
@@ -308,7 +304,7 @@ function Instructions({ m, whose }: { m: Message; whose?: string }) {
       >
         <Icon name="lock" size={12} />
         <span className="flex-1">
-          {whose === "replaced" ? "Your instructions to the model" : whose === "added" ? "DocuRAG\u2019s instructions, plus yours" : "DocuRAG\u2019s instructions to the model"}, {m.text.length.toLocaleString()} characters
+          {whose === "replaced" ? "Your instructions to the model" : whose === "added" ? "DocuRAG\u2019s instructions, plus yours" : "DocuRAG\u2019s instructions to the model"}, {num(m.text.length)} characters
         </span>
         <span className={`transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}>
           <Icon name="chevron" size={12} />
@@ -319,7 +315,7 @@ function Instructions({ m, whose }: { m: Message; whose?: string }) {
   );
 }
 
-// A download of the log, without times (DocuRAG's exports carry no dates).
+// A download of the log; times only when Settings > Date & time says so.
 function download(name: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement("a");
@@ -329,9 +325,10 @@ function download(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-function exportable(state: NetState) {
+function exportable(state: NetState, prefs: Settings) {
   const events = [...state.events].reverse().map((e, i) => ({
     order: i + 1,
+    ...(copyWhen(e.at, prefs) ? { time: copyWhen(e.at, prefs) } : {}),
     kind: e.kind,
     status: e.status,
     purpose: e.purpose,
@@ -344,14 +341,15 @@ function exportable(state: NetState) {
     blocked: state.blocked, incoming_refused: state.refused_incoming, listening: state.os.listening, events };
 }
 
-function asMarkdown(state: NetState): string {
-  const x = exportable(state);
+function asMarkdown(state: NetState, prefs: Settings): string {
+  const x = exportable(state, prefs);
   const lines = ["# DocuRAG network activity", "", `Internet access: ${x.internet_access}. Connections: ${x.connections}. Cloud requests: ${x.cloud_requests}. Blocked: ${x.blocked}. Incoming refused: ${x.incoming_refused}.`, "",
-    `Listening on: ${x.listening.join(", ") || "nothing in this process"}.`, "", "Oldest first; times are left out on purpose.", ""];
+    `Listening on: ${x.listening.join(", ") || "nothing in this process"}.`, "", prefs.timesInCopies ? "Oldest first." : "Oldest first; times are left out (Settings > Date & time).", ""];
   for (const e of x.events) {
     lines.push(`## ${e.order}. ${e.purpose ?? e.kind} (${e.status})`, "");
+    if ("time" in e) lines.push(`Time: ${e.time}`, "");
     if (e.destination) lines.push(`Destination: ${e.destination}${e.address ? ` (${e.address})` : ""}`, "");
-    if (e.characters_sent != null) lines.push(`Characters sent: ${e.characters_sent.toLocaleString()}`, "");
+    if (e.characters_sent != null) lines.push(`Characters sent: ${num(e.characters_sent)}`, "");
     for (const m of e.detail?.messages ?? []) lines.push(`${m.role === "system" ? "Instructions" : m.role === "human" ? "Question and passages" : m.role === "ai" ? "Earlier answer" : m.role}:`, "", "```", m.text, "```", "");
     if (e.detail?.path) lines.push(`Request: ${e.detail.path} from ${e.detail.from || "an unknown address"}`, "");
   }
@@ -370,6 +368,7 @@ async function clearLog() {
 
 // Card header: download the log (text or data), and clear it (asks once more first).
 function LogActions({ state }: { state: NetState }) {
+  const { prefs } = useChat();
   const [confirm, setConfirm] = useState(false);
   useEffect(() => {
     if (!confirm) return;
@@ -383,8 +382,8 @@ function LogActions({ state }: { state: NetState }) {
         {(close) => (
           <div className="flex flex-col gap-0.5">
             {[
-              ["As text (.md)", () => download("docurag-network-activity.md", asMarkdown(state), "text/markdown")],
-              ["As data (.json)", () => download("docurag-network-activity.json", JSON.stringify(exportable(state), null, 2), "application/json")],
+              ["As text (.md)", () => download("docurag-network-activity.md", asMarkdown(state, prefs), "text/markdown")],
+              ["As data (.json)", () => download("docurag-network-activity.json", JSON.stringify(exportable(state, prefs), null, 2), "application/json")],
             ].map(([label, run]) => (
               <button
                 key={label as string}
@@ -399,7 +398,7 @@ function LogActions({ state }: { state: NetState }) {
                 {label as string}
               </button>
             ))}
-            <p className="px-3 pt-1 text-[11px] text-muted-foreground">{empty ? "Nothing to download yet." : "Without times, like DocuRAG's other exports."}</p>
+            <p className="px-3 pt-1 text-[11px] text-muted-foreground">{empty ? "Nothing to download yet." : prefs.timesInCopies ? "With times, as Settings > Date & time says." : "Without times (Settings > Date & time)."}</p>
           </div>
         )}
       </Popover>
@@ -431,6 +430,7 @@ function LogActions({ state }: { state: NetState }) {
 }
 
 function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
+  const { prefs } = useChat();
   const [open, setOpen] = useState(false);
   const look = eventLook(e);
   const where = e.kind === "request" ? null : e.host ? `${e.host}${e.port ? `:${e.port}` : ""}${e.kind === "lookup" ? ", name lookup" : ""}` : null;
@@ -451,7 +451,7 @@ function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
           <span className="block truncate text-sm font-semibold">{look.title}</span>
           <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
             <span className="truncate">
-              {[where, e.size != null ? `${e.size.toLocaleString()} characters sent` : null, expandable ? (open ? "Hide details" : e.kind === "request" ? "Show what was sent" : "Show details") : null]
+              {[where, e.size != null ? `${num(e.size)} characters sent` : null, expandable ? (open ? "Hide details" : e.kind === "request" ? "Show what was sent" : "Show details") : null]
                 .filter(Boolean)
                 .join(", ")}
             </span>
@@ -462,7 +462,7 @@ function EventRow({ e, now }: { e: NetEvent; now: number | null }) {
             )}
           </span>
         </span>
-        <span className="flex-shrink-0 text-xs tabular-nums text-muted-foreground">{now === null ? "" : ago(e.at, now)}</span>
+        <span className="flex-shrink-0 text-xs tabular-nums text-muted-foreground">{now === null ? "" : formatWhen(e.at, prefs, now)}</span>
       </button>
       {open && e.kind === "request" && (
         <div className="flex flex-col gap-2 px-2.5 pb-3">
@@ -497,6 +497,7 @@ const isLocalHost = (h: string) => isLocalAddress(h) || h === "localhost";
 // A map of where DocuRAG connected this session: this Mac in the middle, each
 // outside destination around it, links as thick as they were busy.
 function NetworkMap({ state }: { state: NetState }) {
+  const [picked, setPicked] = useState<string | null>(null); // a destination clicked or chosen with the keyboard
   const groups = new Map<string, { name: string; count: number; blocked: number }>();
   for (const e of state.events) {
     if (e.kind === "setting" || e.kind === "incoming") continue;
@@ -532,7 +533,22 @@ function NetworkMap({ state }: { state: NetState }) {
           const width = 1.5 + Math.min(6, Math.log2(g.count + 1) * 1.6);
           const onlyBlocked = g.blocked === g.count;
           return (
-            <g key={g.name}>
+            <g
+              key={g.name}
+              role="button"
+              tabIndex={0}
+              aria-pressed={picked === g.name}
+              aria-label={`${g.name}: ${g.count} connection${g.count === 1 ? "" : "s"}${g.blocked ? `, ${g.blocked} blocked` : ""}. Show its full name.`}
+              onClick={() => setPicked(picked === g.name ? null : g.name)}
+              onKeyDown={(ev) => {
+                if (ev.key === "Enter" || ev.key === " ") {
+                  ev.preventDefault();
+                  setPicked(picked === g.name ? null : g.name);
+                }
+              }}
+              className="cursor-pointer outline-none [&:focus-visible_rect]:stroke-[3px]"
+            >
+              <title>{g.name}</title>
               <line x1={cx + Math.cos(a) * 36} y1={cy + Math.sin(a) * 36} x2={x} y2={y} stroke="currentColor" strokeWidth={width} strokeLinecap="round"
                 strokeDasharray={onlyBlocked ? "6 6" : undefined} className={onlyBlocked ? "text-amber-500" : "text-accent"} opacity={0.85} />
               <g transform={`translate(${x} ${y})`}>
@@ -552,11 +568,21 @@ function NetworkMap({ state }: { state: NetState }) {
           <text x={cx} y={cy + 100} textAnchor="middle" className="fill-muted-foreground text-[12px]">{summary}</text>
         )}
       </svg>
+      {picked && groups.get(picked) && (
+        <p aria-live="polite" className="break-all text-xs">
+          <span className="font-semibold">{picked}</span>
+          <span className="text-muted-foreground">
+            {`: ${groups.get(picked)!.count} connection${groups.get(picked)!.count === 1 ? "" : "s"}${
+              groups.get(picked)!.blocked ? `, ${groups.get(picked)!.blocked} blocked` : ", all allowed"
+            }`}
+          </span>
+        </p>
+      )}
       {all.length > 0 && (
         <p className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
           <span className="flex items-center gap-1.5"><span className="h-0.5 w-5 rounded bg-accent" /> allowed</span>
           {all.some((g) => g.blocked) && <span className="flex items-center gap-1.5"><span className="h-0.5 w-5 rounded border-t-2 border-dashed border-amber-500" /> blocked</span>}
-          <span>Thicker links: more connections.</span>
+          <span>Thicker links: more connections. Point at or click a destination for its full name.</span>
           {more > 0 && <span>{more} more in the list below.</span>}
         </p>
       )}

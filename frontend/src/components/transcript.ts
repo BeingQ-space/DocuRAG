@@ -1,4 +1,6 @@
-import { PROVIDER_LABEL, memorySwitches, modeSwitches, modelLabel, modelSwitches, type AnswerMeta, type Message } from "./chat-context";
+import { duration, num } from "./locale";
+import { PROVIDER_LABEL, memorySwitches, modeSwitches, modelLabel, modelSwitches, scopeLabel, scopeSwitches, type AnswerMeta, type Message, type Settings } from "./chat-context";
+import { copyWhen } from "./dates";
 
 export type TranscriptFormat = "markdown" | "plain";
 
@@ -10,13 +12,13 @@ function metaText(meta: AnswerMeta): string {
   ];
   if (meta.inputTokens !== null || meta.outputTokens !== null) {
     parts.push(
-      `${(meta.inputTokens ?? 0).toLocaleString()} in / ${(meta.outputTokens ?? 0).toLocaleString()} out tokens`
+      `${num(meta.inputTokens ?? 0)} in / ${num(meta.outputTokens ?? 0)} out tokens`
     );
   }
   if (meta.loadSeconds !== null && meta.loadSeconds >= 0.5) parts.push(`loaded in ${meta.loadSeconds}s`);
   if (meta.route === "chat") parts.push("no search");
   if (meta.freeform) parts.push("freeform, not from your files");
-  parts.push(`${(meta.latencyMs / 1000).toFixed(1)}s`);
+  parts.push(duration(meta.latencyMs));
   return parts.join(" · ");
 }
 
@@ -35,13 +37,18 @@ export function stripMarkdown(text: string): string {
 
 // The whole visible conversation (the versions currently shown), with model
 // switches, per-answer details, sources, and errors.
-export function buildTranscript(title: string, messages: Message[], format: TranscriptFormat): string {
+// Dates and times appear only when Settings > Date & time > "Times in copies and
+// exports" is on (off by default), written in the chosen format.
+export function buildTranscript(title: string, messages: Message[], format: TranscriptFormat, prefs?: Settings): string {
   const md = format === "markdown";
   const text = (s: string) => (md ? s : stripMarkdown(s));
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
   const modeChanges = modeSwitches(messages);
-  const lines: string[] = [md ? `# ${title}` : title, "Exported from DocuRAG"]; // no date or time, by design
+  const scopeChanges = scopeSwitches(messages);
+  const when = (at?: number) => (prefs ? copyWhen(at, prefs) : null);
+  const exported = when(Date.now());
+  const lines: string[] = [md ? `# ${title}` : title, exported ? `Exported from DocuRAG, ${exported}` : "Exported from DocuRAG"];
   let seenQuestion = false;
 
   messages.forEach((m, i) => {
@@ -60,17 +67,24 @@ export function buildTranscript(title: string, messages: Message[], format: Tran
         : "Switched to Sourced: answers come only from your files, with citations";
       lines.push("", md ? `*${label}*` : `--- ${label} ---`);
     }
+    if (scopeChanges.has(i) && (i > 0 || scopeChanges.get(i))) {
+      const sc = scopeChanges.get(i);
+      const label = sc ? `Asking within ${scopeLabel(sc)}: ${sc.documents.join(", ")}` : "Asking within all documents";
+      lines.push("", md ? `*${label}*` : `--- ${label} ---`);
+    }
     if (memoryChanges.has(i)) {
       const label = `Conversation memory turned ${memoryChanges.get(i) ? "on" : "off"}`;
       lines.push("", md ? `*${label}*` : `--- ${label} ---`);
     }
     if (m.role === "user") {
       const version = m.versions > 1 ? ` (version ${m.version} of ${m.versions})` : "";
-      lines.push("", md ? `**You**${version}:` : `You${version}:`, text(m.content));
+      const asked = when(m.at) ? `, ${when(m.at)}` : "";
+      lines.push("", md ? `**You**${version}${asked}:` : `You${version}${asked}:`, text(m.content));
     } else if (m.role === "error") {
       lines.push("", md ? `**Error:** ${m.content}` : `Error: ${m.content}`);
     } else {
-      lines.push("", md ? `**DocuRAG** · ${metaText(m.meta)}` : `DocuRAG (${metaText(m.meta)}):`, text(m.content));
+      const answered = when(m.at) ? ` · ${when(m.at)}` : "";
+      lines.push("", md ? `**DocuRAG** · ${metaText(m.meta)}${answered}` : `DocuRAG (${metaText(m.meta)}${answered}):`, text(m.content));
       for (const c of (m.citationCheck ?? []).filter((x) => !x.supported)) {
         const note = `Citation check: ${c.indexes.map((n) => `[${n}]`).join("")} may not support "${c.sentence}" (${c.found} of ${c.total} key words found).`;
         lines.push("", md ? `*${note}*` : note);

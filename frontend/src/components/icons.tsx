@@ -10,6 +10,7 @@ const PATHS: Record<string, ReactNode> = {
   keyboard: <path d="M3 7h18v10H3V7zM7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8" />,
   chats: <path d="M4 5h11v8H8l-4 3V5zM9 16v1h7l4 3v-9h-3" />,
   info: <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01" />,
+  clock: <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2" />,
   upload: <path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />,
   library: <path d="M5 4h4v16H5V4zM11 4h4v16h-4V4zM16.5 5.5l3.5 1-3.5 13.5-3.5-1" />,
   cpu: <path d="M8 8h8v8H8V8zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3M5 5h14v14H5V5z" />,

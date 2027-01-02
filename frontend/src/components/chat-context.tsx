@@ -13,6 +13,7 @@ import { createMemoryStore, createPersistentStore, type SaveStatus } from "./cha
 import { checkCitations, uncitedStatements, type CitationCheck } from "./citation-check";
 import { applyStage, readAnswerStream, StreamError, type ProgressStep } from "./progress";
 import { fetchCollections, type Collection } from "./documents-api";
+import { applyRegion, REGIONS, type Clock } from "./locale";
 
 export type Citation = { index: number; label: string };
 export type Passage = {
@@ -69,6 +70,8 @@ export type AskResult = {
   plannerReply?: string | null; // the routing planner's raw reply (single-pass with routing)
   timings?: Record<string, number> | null; // milliseconds per stage: route, rewrite, retrieve, generate
   notes?: string[]; // what DocuRAG corrected along the way (a rerouted reply, a rewrite thrown out)
+  within?: ChatScope | null; // the documents it was asked within (none: the whole library)
+  askedAt?: number; // when it was asked (shown only as Settings > Date & time allows)
 };
 
 export type HistoryTurn = { question: string; answer: string; freeform: boolean };
@@ -106,6 +109,7 @@ export type Version = {
   question: string;
   memory: boolean; // whether conversation memory was on when it was sent
   freeform?: boolean; // asked in Freeform mode (the model's own knowledge, no files)
+  scope?: ChatScope | null; // the documents it was asked within (none: the whole library)
   askedAt?: number; // ms since epoch; missing on chats saved before timestamps
   answeredAt?: number;
   reply: Reply | null;
@@ -153,6 +157,7 @@ export type Message =
       versions: number;
       memory: boolean;
       freeform?: boolean; // asked in Freeform mode
+      scope?: ChatScope | null; // the documents it was asked within
       at?: number; // when it was asked
     }
   | ({ versionId: string; turnId: string; at?: number } & Reply); // at: when the reply arrived
@@ -271,6 +276,7 @@ export function pathMessages(root: Turn | null): Message[] {
       versions: turn.versions.length,
       memory: version.memory,
       freeform: version.freeform,
+      scope: version.scope ?? null,
       at: version.askedAt,
     });
     if (version.reply) out.push({ ...version.reply, versionId: version.id, turnId: turn.id, at: version.answeredAt });
@@ -432,6 +438,22 @@ export function modeSwitches(messages: Message[]): Map<number, boolean> {
   return out;
 }
 
+// Where the documents a chat asks within change, on the shown branch: the
+// message index and the new scope (null: back to the whole library).
+export function scopeSwitches(messages: Message[]): Map<number, ChatScope | null> {
+  const out = new Map<number, ChatScope | null>();
+  const key = (sc: ChatScope | null | undefined) => (sc ? `${sc.collection ?? ""}|${[...sc.documents].sort().join("|")}` : "");
+  let prev = "";
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "user" || m.freeform) continue; // Freeform doesn't use your files
+    const k = key(m.scope);
+    if (k !== prev) out.set(i, m.scope ?? null);
+    prev = k;
+  }
+  return out;
+}
+
 // The [n] markers the model actually used in its answer.
 function citedIndices(answer: string): number[] {
   const found = new Set<number>();
@@ -485,8 +507,14 @@ export type Settings = {
   showUncitedNotes: boolean; // uncited-statement notes under answers
   // Privacy: anything that reveals when or where DocuRAG is used, or what's in it
   showFileDates: boolean; // added / indexed / modified dates on the Documents page (off by default)
+  // Date & time: how every date and time in DocuRAG is written
   timeZone: string; // "local" or an IANA zone like "America/New_York"
-  dateFormat: "relative" | "date" | "datetime" | "iso";
+  dateFormat: "relative" | "date" | "iso";
+  showClock: boolean; // show the time of day at all (off by default)
+  region: string; // "system", or a region code from locale.ts (English with that region's conventions)
+  clock: Clock; // 12- or 24-hour, or the region's
+  timesInCopies: boolean; // dates and times in copies and exports (off by default)
+  copyAnswer: "answer" | "sources" | "details"; // what the copy button under an answer copies
   showActivity: boolean; // questions-per-day chart on Insights (off by default)
   showSystemDetails: boolean; // platform, Python version, hardware on Insights
   showMessageTimes: boolean; // "5 minutes ago" on hover under messages
@@ -529,7 +557,12 @@ const DEFAULT_SETTINGS: Settings = {
   showUncitedNotes: true,
   showFileDates: false,
   timeZone: "local",
-  dateFormat: "date",
+  dateFormat: "relative",
+  showClock: false,
+  region: "system",
+  clock: "region",
+  timesInCopies: false,
+  copyAnswer: "sources",
   showActivity: false,
   showSystemDetails: true,
   showMessageTimes: true,
@@ -631,7 +664,13 @@ export function reviveSettings(raw: unknown): Settings | null {
     showUncitedNotes: bool(r.showUncitedNotes, DEFAULT_SETTINGS.showUncitedNotes),
     showFileDates: bool(r.showFileDates, DEFAULT_SETTINGS.showFileDates),
     timeZone: typeof r.timeZone === "string" && validTimeZone(r.timeZone) ? r.timeZone : "local",
-    dateFormat: r.dateFormat === "relative" || r.dateFormat === "datetime" || r.dateFormat === "iso" ? r.dateFormat : "date",
+    // "datetime" (before the time of day was its own switch) becomes "date", with the time of day left off
+    dateFormat: r.dateFormat === "date" || r.dateFormat === "iso" || r.dateFormat === "relative" ? r.dateFormat : r.dateFormat === "datetime" ? "date" : DEFAULT_SETTINGS.dateFormat,
+    showClock: bool(r.showClock, DEFAULT_SETTINGS.showClock),
+    region: typeof r.region === "string" && (r.region === "system" || REGIONS.includes(r.region)) ? r.region : DEFAULT_SETTINGS.region,
+    clock: r.clock === "12" || r.clock === "24" || r.clock === "region" ? r.clock : DEFAULT_SETTINGS.clock,
+    timesInCopies: bool(r.timesInCopies, DEFAULT_SETTINGS.timesInCopies),
+    copyAnswer: r.copyAnswer === "answer" || r.copyAnswer === "details" || r.copyAnswer === "sources" ? r.copyAnswer : DEFAULT_SETTINGS.copyAnswer,
     showActivity: bool(r.showActivity, DEFAULT_SETTINGS.showActivity),
     showSystemDetails: bool(r.showSystemDetails, DEFAULT_SETTINGS.showSystemDetails),
     showMessageTimes: bool(r.showMessageTimes, DEFAULT_SETTINGS.showMessageTimes),
@@ -707,6 +746,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     saveStatusStore.getSnapshot,
     saveStatusStore.getServerSnapshot
   );
+  applyRegion(settings.region, settings.clock); // see locale.ts: same values for every view in this render
   const { conversations, activeId } = saved;
   const { selection, agentic, topK, renderMarkdown, memory } = settings;
   const [pending, setPending] = useState<{ chatId: string; versionId: string } | null>(null);
@@ -822,7 +862,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // Sends one question and stores the answer on that exact version, even if
   // the user switches chats or versions while waiting.
   async function ask(chatId: string, versionId: string, question: string, history: HistoryTurn[], freeform: boolean,
-                     sources: string[] | null = null) {
+                     scope: ChatScope | null = null) {
+    const sources = freeform ? null : (scope?.documents ?? null);
+    const askedAt = Date.now();
     setPending({ chatId, versionId });
     setProgress([]);
     setStreamed("");
@@ -905,6 +947,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           instructions: data.instructions ?? null,
           timings: data.timings ?? null,
           notes: Array.isArray(data.notes) ? data.notes.filter((n: unknown): n is string => typeof n === "string") : [],
+          within: freeform ? null : scope,
+          askedAt,
         }
       );
     } catch (e) {
@@ -936,7 +980,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const freeform = !!active.freeform;
     const turn: Turn = {
       id: makeId("t"),
-      versions: [{ id: versionId, question, memory, freeform, askedAt: Date.now(), reply: null, result: null, next: null }],
+      versions: [{ id: versionId, question, memory, freeform, scope: chatScope(active), askedAt: Date.now(), reply: null, result: null, next: null }],
       active: 0,
     };
     setConversations((cs) =>
@@ -946,7 +990,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           : c
       )
     );
-    await ask(chatId, versionId, question, history, freeform, chatScope(active)?.documents ?? null);
+    await ask(chatId, versionId, question, history, freeform, chatScope(active));
   }
 
   // Saves the edit as a new version of that question and asks it. Earlier
@@ -962,11 +1006,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     updateRoot(chatId, (r) =>
       updateTurn(r, turnId, (t) => ({
         ...t,
-        versions: [...t.versions, { id: versionId, question, memory, freeform, askedAt: Date.now(), reply: null, result: null, next: null }],
+        versions: [...t.versions, { id: versionId, question, memory, freeform, scope: chatScope(active), askedAt: Date.now(), reply: null, result: null, next: null }],
         active: t.versions.length,
       }))
     );
-    await ask(chatId, versionId, question, history, freeform, chatScope(active)?.documents ?? null);
+    await ask(chatId, versionId, question, history, freeform, chatScope(active));
   }
 
   // Asks the shown version of a question again, as a new version with the same
