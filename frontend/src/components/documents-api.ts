@@ -25,6 +25,7 @@ export type UploadResult = {
   status: "indexed" | "failed" | "rejected" | "locked";
   chunks?: number;
   reason?: string | null;
+  metadata?: { removed: string[]; note: string | null; summary: string }; // when metadata removal is on
 };
 
 async function errorText(res: Response): Promise<string> {
@@ -44,10 +45,10 @@ export async function fetchDocuments(withDates = false): Promise<DocFile[]> {
 }
 
 // Uploads PDFs and indexes them in the same request (can take a while for big files).
-export async function uploadPdfs(files: File[]): Promise<{ results: UploadResult[]; files: DocFile[] }> {
+export async function uploadPdfs(files: File[], options: { stripMetadata?: boolean } = {}): Promise<{ results: UploadResult[]; files: DocFile[] }> {
   const body = new FormData();
   for (const f of files) body.append("files", f);
-  const res = await fetch(`${API_URL}/documents`, { method: "POST", body });
+  const res = await fetch(`${API_URL}/documents${options.stripMetadata ? "?strip_metadata=true" : ""}`, { method: "POST", body });
   if (!res.ok) throw new Error(await errorText(res));
   const data = await res.json();
   return { results: data.results, files: data.files };

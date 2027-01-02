@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 // Every date and time DocuRAG shows or copies goes through here, following
 // Settings > Date & time: the format, the time zone, whether the time of day
 // appears at all (off by default), and the region and clock (see locale.ts).
@@ -60,11 +61,21 @@ export function copyWhen(when: string | number | null | undefined, prefs: WhenPr
   return exactWhen(when, prefs);
 }
 
-// Every time zone this browser knows, for the Settings picker.
+// Every time zone this browser knows, for the Settings picker. The build's list
+// (Node's) and the browser's differ, so pages are prebuilt with none and the
+// browser fills them in after hydration (useTimeZones), without a mismatch.
+let zonesCache: string[] | null = null;
+const NO_ZONES: string[] = [];
 export function timeZones(): string[] {
+  if (zonesCache) return zonesCache;
   try {
-    return Intl.supportedValuesOf("timeZone");
+    zonesCache = Intl.supportedValuesOf("timeZone");
   } catch {
-    return [];
+    zonesCache = NO_ZONES;
   }
+  return zonesCache;
+}
+const noop = () => () => {};
+export function useTimeZones(): string[] {
+  return useSyncExternalStore(noop, timeZones, () => NO_ZONES);
 }

@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { API_URL, useChat, type Settings } from "./chat-context";
 import { copyWhen, formatWhen } from "./dates";
 import { Icon } from "./icons";
-import { Panel, Popover, Segmented, SwitchRow } from "./ui-controls";
+import { Panel, Popover, Segmented, SwitchRow, useDisarm } from "./ui-controls";
 
 type Message = { role: string; text: string; cut: boolean };
 export type NetEvent = {
@@ -421,6 +421,7 @@ async function clearLog() {
 function LogActions({ state }: { state: NetState }) {
   const { prefs } = useChat();
   const [confirm, setConfirm] = useState(false);
+  useDisarm(confirm, () => setConfirm(false));
   useEffect(() => {
     if (!confirm) return;
     const t = setTimeout(() => setConfirm(false), 4000);
@@ -456,6 +457,7 @@ function LogActions({ state }: { state: NetState }) {
       {confirm ? (
         <button
           type="button"
+          data-armed
           onClick={() => {
             setConfirm(false);
             void clearLog();

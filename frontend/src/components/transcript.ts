@@ -76,6 +76,10 @@ export function buildTranscript(title: string, messages: Message[], format: Tran
       const label = `Conversation memory turned ${memoryChanges.get(i) ? "on" : "off"}`;
       lines.push("", md ? `*${label}*` : `--- ${label} ---`);
     }
+    if (m.role === "user" && m.files?.length) {
+      const label = `Files added: ${m.files.join(", ")}`;
+      lines.push("", md ? `*${label}*` : `--- ${label} ---`);
+    }
     if (m.role === "user") {
       const version = m.versions > 1 ? ` (version ${m.version} of ${m.versions})` : "";
       const asked = when(m.at) ? `, ${when(m.at)}` : "";

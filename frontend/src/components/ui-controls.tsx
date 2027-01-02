@@ -211,15 +211,40 @@ export function Panel({
 
 // An icon button that opens a small panel (filters, sorting). A dot marks it
 // as active; Esc or a click outside closes it.
+// A two-step button ("Click again to delete") goes back to normal when you click
+// anywhere else or press Escape. The armed button marks itself with data-armed,
+// so the second click on it still goes through.
+export function useDisarm(armed: boolean, disarm: () => void) {
+  const latest = useRef(disarm);
+  useEffect(() => {
+    latest.current = disarm;
+  });
+  useEffect(() => {
+    if (!armed) return;
+    const onDown = (e: Event) => {
+      if (!(e.target instanceof Element && e.target.closest("[data-armed]"))) latest.current();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && latest.current();
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [armed]);
+}
+
 export function Popover({
   icon,
   label,
   active = false,
+  wide = false,
   children,
 }: {
   icon: string;
   label: string;
   active?: boolean;
+  wide?: boolean; // spans the nearest positioned container (a narrow sidebar), instead of hanging off the icon
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -233,7 +258,7 @@ export function Popover({
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
   return (
-    <div className="relative">
+    <div className={wide ? "" : "relative"}>
       <button
         type="button"
         aria-haspopup="dialog"
@@ -250,7 +275,7 @@ export function Popover({
       {open && (
         <>
           <button type="button" aria-label="Close" tabIndex={-1} className="fixed inset-0 z-10 cursor-default" onClick={() => setOpen(false)} />
-          <div id={id} role="dialog" aria-label={label} className="glass-menu absolute right-0 z-20 mt-2 w-64 rounded-xl p-3 text-sm">
+          <div id={id} role="dialog" aria-label={label} className={`glass-menu absolute z-20 mt-2 rounded-xl p-3 text-sm ${wide ? "inset-x-0 top-full" : "right-0 w-64"}`}>
             {children(() => setOpen(false))}
           </div>
         </>

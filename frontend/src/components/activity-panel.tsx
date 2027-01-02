@@ -484,39 +484,49 @@ function CitationsList({ result, highlight }: { result: AskResult; highlight: { 
                         type="button"
                         aria-expanded={isOpen}
                         onClick={() => setOpen(toggle(open, p.index))}
-                        className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left text-xs hover:bg-muted-foreground/10"
+                        className="flex w-full flex-col gap-1 rounded-lg px-1.5 py-1.5 text-left text-xs hover:bg-muted-foreground/10"
                       >
-                        <span
-                          className={`flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-md px-1 text-[11px] font-bold ${
-                            isCited ? "bg-accent text-on-accent" : "bg-muted-foreground/15 text-muted-foreground"
-                          }`}
-                        >
-                          {p.index}
-                        </span>
-                        <span className="whitespace-nowrap tabular-nums text-muted-foreground">{fullLocation(p)}</span>
-                        {p.distance != null && (
-                          <span className="flex items-center gap-1.5" title={`Distance ${p.distance.toFixed(3)} (lower is closer)`}>
-                            <span className="h-1.5 w-12 rounded-full bg-muted-foreground/15" aria-hidden="true">
-                              <span className="block h-1.5 rounded-full bg-accent" style={{ width: `${Math.round(closeness(p.distance) * 100)}%` }} />
-                            </span>
-                            <span className="tabular-nums text-muted-foreground">{p.distance.toFixed(2)}</span>
+                        {/* Line 1: number, where it is, open/close. Line 2: closeness and badges,
+                            which wrap inside the panel instead of running past its edge. */}
+                        <span className="flex w-full min-w-0 items-center gap-2">
+                          <span
+                            className={`flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-md px-1 text-[11px] font-bold ${
+                              isCited ? "bg-accent text-on-accent" : "bg-muted-foreground/15 text-muted-foreground"
+                            }`}
+                          >
+                            {p.index}
                           </span>
-                        )}
-                        <span className="ml-auto flex items-center gap-1">
-                          {weak && <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">weak</span>}
-                          {(p.found_by === "keywords" || p.found_by === "both") && (
-                            <span
-                              title={p.found_by === "both" ? "Found by keyword and meaning search" : "Found by keyword search only"}
-                              className="rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
-                            >
-                              keywords
-                            </span>
-                          )}
-                          {p.ocr && <span className="rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">OCR</span>}
-                          <span className={`text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${isOpen ? "rotate-180" : ""}`}>
+                          <span className="min-w-0 flex-1 truncate tabular-nums text-muted-foreground" title={fullLocation(p)}>
+                            {fullLocation(p)}
+                          </span>
+                          <span className={`flex-shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${isOpen ? "rotate-180" : ""}`}>
                             <Icon name="chevron" size={12} />
                           </span>
                         </span>
+                        {(p.distance != null || weak || p.found_by === "keywords" || p.found_by === "both" || p.ocr) && (
+                          <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-7">
+                            {p.distance != null && (
+                              <span className="flex items-center gap-1.5" title={`Distance ${p.distance.toFixed(3)} (lower is closer)`}>
+                                <span className="h-1.5 w-12 rounded-full bg-muted-foreground/15" aria-hidden="true">
+                                  <span className="block h-1.5 rounded-full bg-accent" style={{ width: `${Math.round(closeness(p.distance) * 100)}%` }} />
+                                </span>
+                                <span className="tabular-nums text-muted-foreground">{p.distance.toFixed(2)}</span>
+                              </span>
+                            )}
+                            <span className="ml-auto flex flex-wrap items-center justify-end gap-1">
+                              {weak && <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">weak</span>}
+                              {(p.found_by === "keywords" || p.found_by === "both") && (
+                                <span
+                                  title={p.found_by === "both" ? "Found by keyword and meaning search" : "Found by keyword search only"}
+                                  className="rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
+                                >
+                                  keywords
+                                </span>
+                              )}
+                              {p.ocr && <span className="rounded-full bg-muted-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">OCR</span>}
+                            </span>
+                          </span>
+                        )}
                       </button>
                       {isOpen && (p.rerank_score != null || p.found_by) && (
                         <p className="px-2 pt-0.5 text-[11px] text-muted-foreground">

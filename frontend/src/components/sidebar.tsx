@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { PROVIDER_LABEL, searchConversations, useChat, type SearchHit } from "./chat-context";
+import { PROVIDER_LABEL, searchConversations, useChat, type Conversation, type SearchHit, type Settings, type Turn, type Version } from "./chat-context";
+import { Icon } from "./icons";
+import { Popover, useDisarm } from "./ui-controls";
 
 function PlusIcon() {
   return (
@@ -175,6 +177,141 @@ function ModelPicker() {
   );
 }
 
+// Every version in a chat, on every branch.
+function allVersions(turn: Turn | null): Version[] {
+  if (!turn) return [];
+  return turn.versions.flatMap((v) => [v, ...allVersions(v.next)]);
+}
+
+function lastActivity(c: Conversation): number {
+  return Math.max(0, ...allVersions(c.root).map((v) => v.answeredAt ?? v.askedAt ?? 0));
+}
+
+function modelsUsed(chats: Conversation[]): string[] {
+  const names = new Set<string>();
+  for (const c of chats) for (const v of allVersions(c.root)) if (v.reply?.role === "assistant") names.add(v.reply.meta.model);
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+// The chat list as the sidebar shows it: filtered, then sorted. "Newest first" is
+// the order chats were made in (new ones go on top).
+export function arrangeChats(chats: Conversation[], sort: Settings["chatSort"], filter: Settings["chatFilter"]): Conversation[] {
+  const kept = chats.filter((c) => {
+    const vs = allVersions(c.root);
+    if (filter.mode === "sourced" && !vs.some((v) => !v.freeform)) return false;
+    if (filter.mode === "freeform" && !vs.some((v) => v.freeform)) return false;
+    if (filter.model && !vs.some((v) => v.reply?.role === "assistant" && v.reply.meta.model === filter.model)) return false;
+    if (filter.withFiles && !vs.some((v) => v.files?.length)) return false;
+    return true;
+  });
+  if (sort === "oldest") return [...kept].reverse();
+  if (sort === "az") return [...kept].sort((a, b) => a.title.localeCompare(b.title));
+  if (sort === "active") return [...kept].sort((a, b) => lastActivity(b) - lastActivity(a));
+  return kept;
+}
+
+function ChatOrder({ models }: { models: string[] }) {
+  const { prefs, setPref } = useChat();
+  const f = prefs.chatFilter;
+  const option = (on: boolean) => `rounded-lg px-2 py-1 text-xs font-semibold ${on ? "bg-accent/15 text-accent" : "text-muted-foreground hover:text-foreground"}`;
+  const sorts: [Settings["chatSort"], string][] = [["newest", "Newest first"], ["active", "Recently active"], ["oldest", "Oldest first"], ["az", "A to Z"]];
+  const modes: [Settings["chatFilter"]["mode"], string][] = [["all", "All"], ["sourced", "Sourced"], ["freeform", "Freeform"]];
+  return (
+    <div className="flex flex-col gap-3">
+      <div role="radiogroup" aria-label="Sort chats" className="flex flex-col gap-1">
+        <p className="text-xs font-semibold text-muted-foreground">Sort</p>
+        <div className="flex flex-wrap gap-1">
+          {sorts.map(([k, name]) => (
+            <button key={k} type="button" role="radio" aria-checked={prefs.chatSort === k} onClick={() => setPref("chatSort", k)} className={option(prefs.chatSort === k)}>
+              {name}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div role="radiogroup" aria-label="Show chats with answers in" className="flex flex-col gap-1">
+        <p className="text-xs font-semibold text-muted-foreground">Answers in</p>
+        <div className="flex flex-wrap gap-1">
+          {modes.map(([k, name]) => (
+            <button key={k} type="button" role="radio" aria-checked={f.mode === k} onClick={() => setPref("chatFilter", { ...f, mode: k })} className={option(f.mode === k)}>
+              {name}
+            </button>
+          ))}
+        </div>
+      </div>
+      {models.length > 0 && (
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-semibold text-muted-foreground">Model</span>
+          <select
+            aria-label="Only chats answered by"
+            value={f.model ?? ""}
+            onChange={(e) => setPref("chatFilter", { ...f, model: e.target.value || null })}
+            className="well rounded-lg px-2 py-1.5 text-xs"
+          >
+            <option value="">Any model</option>
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="flex items-center gap-2 text-xs">
+        <input type="checkbox" checked={f.withFiles} onChange={(e) => setPref("chatFilter", { ...f, withFiles: e.target.checked })} className="h-4 w-4 accent-accent" />
+        Only chats with added files
+      </label>
+      {(prefs.chatSort !== "newest" || f.mode !== "all" || f.model || f.withFiles) && (
+        <button
+          type="button"
+          onClick={() => {
+            setPref("chatSort", "newest");
+            setPref("chatFilter", { mode: "all", model: null, withFiles: false });
+          }}
+          className="self-start text-xs font-semibold text-accent"
+        >
+          Reset
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Delete every chat: an icon with the chat list's other tools, asking in a small
+// dialog first (Cancel is the default; a click outside or Escape cancels too).
+function DeleteAllChats({ count, onDelete }: { count: number; onDelete: () => void }) {
+  if (count === 0) return null;
+  return (
+    <Popover icon="trash" label="Delete all chats" wide>
+      {(close) => (
+        <div className="flex flex-col gap-2">
+          <p className="font-semibold">Delete all {count} chat{count === 1 ? "" : "s"}?</p>
+          <p className="text-xs text-muted-foreground">
+            This can&apos;t be undone. To keep a copy, export them first in Settings &gt; Your chats. Your documents aren&apos;t affected.
+          </p>
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" autoFocus onClick={close} className="rounded-lg px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDelete();
+                close();
+              }}
+              className="rounded-lg bg-red-500/15 px-3 py-1.5 text-xs font-semibold text-red-500"
+            >
+              <span className="flex items-center gap-1.5">
+                <Icon name="trash" size={12} />
+                Delete all
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+    </Popover>
+  );
+}
+
 export function Sidebar() {
   const {
     conversations,
@@ -182,7 +319,10 @@ export function Sidebar() {
     newChat,
     selectChat,
     deleteChat,
+    clearChats,
     saveStatus,
+    prefs,
+    setPref,
     reveal,
     sidebarCollapsed: collapsed,
     setSidebarCollapsed: setCollapsed,
@@ -190,10 +330,13 @@ export function Sidebar() {
   } = useChat();
   const [modelMenu, setModelMenu] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  useDisarm(confirmDelete !== null, () => setConfirmDelete(null));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const hits = searching ? searchConversations(conversations, query) : [];
+  const shown = arrangeChats(conversations, prefs.chatSort, prefs.chatFilter);
+  const filtering = prefs.chatFilter.mode !== "all" || prefs.chatFilter.model !== null || prefs.chatFilter.withFiles;
 
   // Put the cursor in the search box when it opens.
   useEffect(() => {
@@ -306,8 +449,26 @@ export function Sidebar() {
             )}
           </div>
         ) : (
+        <>
+        <div inert={collapsed} className={`relative -mb-2 flex items-center gap-1 ${fade}`}>
+          <h2 className="flex-1 pl-1 text-xs font-semibold text-muted-foreground">
+            Chats <span className="tabular-nums">{filtering ? `${shown.length} of ${conversations.length}` : conversations.length}</span>
+          </h2>
+          <Popover icon="sort" label="Sort and filter chats" active={prefs.chatSort !== "newest" || filtering} wide>
+            {() => <ChatOrder models={modelsUsed(conversations)} />}
+          </Popover>
+          <DeleteAllChats count={conversations.filter((c) => c.root).length} onDelete={clearChats} />
+        </div>
         <ul inert={collapsed} className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto text-sm ${fade}`}>
-          {conversations.map((c) => (
+          {filtering && shown.length === 0 && (
+            <li className="px-3 py-2 text-xs text-muted-foreground">
+              No chats match.{" "}
+              <button type="button" onClick={() => setPref("chatFilter", { mode: "all", model: null, withFiles: false })} className="font-semibold text-accent">
+                Show all
+              </button>
+            </li>
+          )}
+          {shown.map((c) => (
             <li key={c.id} className="group relative">
               <button
                 type="button"
@@ -319,9 +480,10 @@ export function Sidebar() {
               >
                 {c.title}
               </button>
-              {/* Two-step delete: first click arms it, second click deletes. */}
+              {/* Two-step delete: first click arms it, second click deletes; any other click undoes it. */}
               <button
                 type="button"
+                data-armed={confirmDelete === c.id || undefined}
                 aria-label={confirmDelete === c.id ? `Confirm delete ${c.title}` : `Delete ${c.title}`}
                 title={confirmDelete === c.id ? "Click again to delete" : "Delete chat"}
                 onClick={() => {
@@ -335,7 +497,7 @@ export function Sidebar() {
                 }}
                 className={`absolute right-1 top-1/2 flex h-8 -translate-y-1/2 items-center justify-center rounded-md px-2 text-xs font-semibold transition duration-200 focus:opacity-100 group-hover:opacity-100 motion-reduce:transition-none ${
                   confirmDelete === c.id
-                    ? "bg-red-500/15 text-red-500 opacity-100"
+                    ? "bg-red-600 text-white opacity-100 shadow-sm" // solid, so the chat's title never shows through
                     : "text-muted-foreground opacity-0 hover:text-red-500"
                 }`}
               >
@@ -350,6 +512,7 @@ export function Sidebar() {
             </li>
           ))}
         </ul>
+        </>
         )}
 
         <div inert={collapsed} className={`mt-auto ${fade}`}>

@@ -26,7 +26,7 @@ import {
 } from "./chat-context";
 import type { CitationCheck } from "./citation-check";
 import { CopyButton, ICON_BUTTON } from "./copy-button";
-import { DOCUMENT_ACCEPT, uploadPdfs, uploadSummary } from "./documents-api";
+import { DOCUMENT_ACCEPT, uploadPdfs } from "./documents-api";
 import { TimeAgo } from "./time-ago";
 import type { WhenPrefs } from "./dates";
 import { answerCopy, questionCopy } from "./copy-text";
@@ -57,6 +57,8 @@ import { Markdown, withCitations } from "./markdown";
 import { Collapsible } from "./ui-controls";
 import { LiveProgress } from "./live-progress";
 import { ScopePicker } from "./collections";
+import { FileChips } from "./file-chips";
+import { Icon } from "./icons";
 
 const APPEAR = "animate-fade-up motion-reduce:animate-none";
 const CARET = "\u258f"; // a thin bar at the end of the text still being written
@@ -260,6 +262,13 @@ function UnknownCitations({ indexes }: { indexes: number[] }) {
 
 type Editing = { chatId: string; turnId: string; text: string };
 
+type Staged = { file: File; error?: string }; // a file attached in the composer, not added yet
+const READABLE = /\.(pdf|png|jpe?g|tiff?|webp|bmp|txt|md|markdown|html?|docx)$/i; // what the library accepts
+
+function formatSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 export function ChatThread() {
   const {
     activeId,
@@ -279,6 +288,9 @@ export function ChatThread() {
     editQuestion,
     retry,
     switchVersion,
+    pendingFiles,
+    addPendingFiles,
+    removePendingFile,
   } = useChat();
   const [input, setInput] = useState("");
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -294,10 +306,15 @@ export function ChatThread() {
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;
     el.style.overflowY = el.scrollHeight > MAX_INPUT_HEIGHT ? "auto" : "hidden";
   }, [input]);
-  const noteId = useRef(0);
-  const [uploading, setUploading] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  // Files dropped or picked wait here, in this browser only, until you send: nothing
+  // is stored or indexed before that, so a wrong file is simply removed.
+  const [staging, setStaging] = useState<{ chat: string; items: Staged[] }>({ chat: "", items: [] });
+  const staged = staging.chat === activeId ? staging.items : []; // another chat starts with none
+  const setStaged = (items: Staged[]) => setStaging({ chat: activeId, items });
+  const [onlyThese, setOnlyThese] = useState(true);
+  const [adding, setAdding] = useState(false);
   const dragDepth = useRef(0); // enter/leave fire for every child; count to know when the drag really left
   const switches = modelSwitches(messages);
   const memoryChanges = memorySwitches(messages);
@@ -327,9 +344,60 @@ export function ChatThread() {
     focus?.versionId === versionId && focus.role === role ? "ring-2 ring-accent/60" : "ring-0 ring-transparent";
 
   function submit() {
-    if (!input.trim() || busy) return;
-    void send(input);
-    setInput("");
+    if (busy || adding) return;
+    const text = input.trim();
+    if (staged.length === 0) {
+      if (!text) return;
+      const scoped = onlyThese && pendingFiles.length > 0 && !freeform;
+      void send(input, scoped ? { scope: { collection: null, documents: pendingFiles } } : {});
+      setInput("");
+      return;
+    }
+    void addStaged(text);
+  }
+
+  // Sending with attached files: add them to the library (removing metadata first
+  // if Settings says so), then ask. Files that can't be added stay attached, with
+  // the reason, and the question waits.
+  async function addStaged(text: string) {
+    const list = staged;
+    const strip = prefs.stripMetadata;
+    setAdding(true);
+    setUploadNote(`${strip ? "Removing metadata, then adding" : "Adding"} ${list.length} file${list.length === 1 ? "" : "s"} to your library...`);
+    try {
+      const { results } = await uploadPdfs(list.map((s) => s.file), { stripMetadata: strip });
+      const indexed = results.filter((r) => r.status === "indexed").map((r) => r.name);
+      const failed = results.filter((r) => r.status !== "indexed");
+      const removed = results.filter((r) => r.metadata).map((r) => `${r.name}: ${r.metadata!.summary}`);
+      if (failed.length > 0) {
+        setStaged(list.filter((s) => failed.some((f) => f.name === s.file.name)).map((s) => ({ ...s, error: failed.find((f) => f.name === s.file.name)?.reason ?? "couldn't be added" })));
+        if (indexed.length) addPendingFiles(indexed);
+        setUploadNote([...removed, `${failed.length === 1 ? "A file" : `${failed.length} files`} couldn't be added, so nothing was asked yet. Remove it or fix it, then send again.`].join(" "));
+        return;
+      }
+      setStaged([]);
+      setUploadNote(removed.length ? removed.join(" ") : null);
+      if (!text) {
+        addPendingFiles(indexed); // added with no question: they wait for the next one
+        return;
+      }
+      const all = [...new Set([...pendingFiles, ...indexed])];
+      void send(text, { files: indexed, ...(onlyThese && !freeform ? { scope: { collection: null, documents: all } } : {}) });
+      setInput("");
+    } catch (e) {
+      setUploadNote(e instanceof Error ? e.message : "The files couldn't be added.");
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  function stage(list: File[]) {
+    if (list.length === 0) return;
+    const ok = list.filter((f) => READABLE.test(f.name));
+    const skipped = list.filter((f) => !READABLE.test(f.name)).map((f) => f.name);
+    setStaged([...staged.filter((s) => !ok.some((f) => f.name === s.file.name)), ...ok.map((file) => ({ file }))]);
+    setUploadNote(skipped.length ? `Not attached (DocuRAG can't read these kinds of files): ${skipped.join(", ")}` : null);
+    inputRef.current?.focus();
   }
 
   function handleSubmit(e: FormEvent) {
@@ -346,22 +414,6 @@ export function ChatThread() {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
-    }
-  }
-
-  // The composer's "+": upload PDFs and index them without leaving the chat.
-  async function uploadFromChat(list: File[]) {
-    if (list.length === 0 || uploading) return;
-    const id = ++noteId.current;
-    setUploading(true);
-    setUploadNote(`Uploading and indexing ${list.length} PDF${list.length === 1 ? "" : "s"}...`);
-    try {
-      setUploadNote(uploadSummary((await uploadPdfs(list)).results));
-    } catch (e) {
-      setUploadNote(e instanceof Error ? e.message : "Upload failed.");
-    } finally {
-      setUploading(false);
-      setTimeout(() => noteId.current === id && setUploadNote(null), 8000);
     }
   }
 
@@ -385,7 +437,7 @@ export function ChatThread() {
     e.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
-    void uploadFromChat([...e.dataTransfer.files]);
+    stage([...e.dataTransfer.files]);
   }
 
   function saveEdit() {
@@ -484,6 +536,7 @@ export function ChatThread() {
                 >
                   <Collapsible max={168}>{body(m.content)}</Collapsible>
                 </div>
+                {m.files && <FileChips files={m.files} />}
                 <div className="flex items-center gap-1">
                   {m.versions > 1 && (
                     <div className="flex items-center text-xs text-muted-foreground">
@@ -598,8 +651,50 @@ export function ChatThread() {
 
       {uploadNote && (
         <p role="status" className={`px-1 text-xs text-muted-foreground ${APPEAR}`}>
-          {uploading ? <span className="animate-pulse motion-reduce:animate-none">{uploadNote}</span> : uploadNote}
+          {adding ? <span className="animate-pulse motion-reduce:animate-none">{uploadNote}</span> : uploadNote}
         </p>
+      )}
+      {(staged.length > 0 || pendingFiles.length > 0) && (
+        <div className="flex flex-col gap-1.5 px-1">
+          {staged.length > 0 && (
+            <ul aria-label="Attached files, not added yet" className="flex flex-wrap gap-1.5">
+              {staged.map((s) => (
+                <li
+                  key={s.file.name}
+                  title={s.error ?? "Added to your library when you send"}
+                  className={`flex max-w-full items-center gap-1.5 rounded-lg border border-dashed px-2 py-1 text-xs ${s.error ? "border-red-500/50 text-red-500" : "border-muted-foreground/40"}`}
+                >
+                  <Icon name="file" size={12} />
+                  <span className="truncate">{s.file.name}</span>
+                  <span className="flex-shrink-0 text-muted-foreground">{s.error ? s.error : formatSize(s.file.size)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStaged(staged.filter((x) => x !== s))}
+                    aria-label={`Remove ${s.file.name}`}
+                    title="Remove"
+                    className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+                      <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {pendingFiles.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="flex-shrink-0 text-xs text-muted-foreground">Added:</span>
+              <FileChips files={pendingFiles} onRemove={removePendingFile} align="start" label="Files added for the next question" />
+            </div>
+          )}
+          {!freeform && (
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" checked={onlyThese} onChange={(e) => setOnlyThese(e.target.checked)} className="h-3.5 w-3.5 accent-accent" />
+              Answer the next question from these files only
+            </label>
+          )}
+        </div>
       )}
       <form onSubmit={handleSubmit} className="glass flex items-end gap-2 rounded-2xl p-2.5 has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-offset-2 has-[textarea:focus-visible]:outline-accent">
         <input
@@ -607,19 +702,19 @@ export function ChatThread() {
           type="file"
           accept={DOCUMENT_ACCEPT}
           multiple
-          aria-label="Choose PDFs to add"
+          aria-label="Choose files to attach"
           className="hidden"
           onChange={(e) => {
             const list = [...(e.target.files ?? [])];
             e.target.value = "";
-            void uploadFromChat(list);
+            stage(list);
           }}
         />
         <button
           type="button"
-          aria-label="Add PDFs"
-          title="Add PDFs to your library"
-          disabled={uploading}
+          aria-label="Attach files"
+          title="Attach files (they're added to your library when you send)"
+          disabled={adding}
           onClick={() => fileRef.current?.click()}
           className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:text-accent active:scale-95 disabled:opacity-50"
         >
@@ -670,9 +765,9 @@ export function ChatThread() {
         ) : (
           <button
             type="submit"
-            disabled={busy || !input.trim()}
-            aria-label="Send"
-            title={input.trim() ? "Send (Enter)" : "Type a message to send"}
+            disabled={busy || adding || (!input.trim() && staged.length === 0)}
+            aria-label={input.trim() || staged.length === 0 ? "Send" : "Add the attached files"}
+            title={input.trim() ? "Send (Enter)" : staged.length ? "Add the attached files to your library (Enter)" : "Type a message to send"}
             className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-accent text-on-accent transition active:scale-95 disabled:bg-muted-foreground/15 disabled:text-muted-foreground disabled:active:scale-100"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
@@ -688,7 +783,7 @@ export function ChatThread() {
           className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent/10 backdrop-blur-sm ${APPEAR}`}
         >
           <p className="rounded-xl bg-background/80 px-4 py-2 text-sm font-semibold text-accent">
-            Drop PDFs, images, text, web pages, or Word files to add them to your library
+            Drop PDFs, images, text, web pages, or Word files to attach them. Nothing is added until you send.
           </p>
         </div>
       )}

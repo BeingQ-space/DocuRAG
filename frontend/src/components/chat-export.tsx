@@ -22,7 +22,7 @@ function pdfMessages(messages: ReturnType<typeof useChat>["messages"], prefs: Se
     const when = "at" in m ? copyWhen(m.at, prefs) : null;
     return m.role === "assistant"
       ? { role: "assistant", content: m.content, citations: m.citations, model: m.meta.reportedModel ?? m.meta.model, freeform: !!m.meta.freeform, when }
-      : { role: m.role, content: m.content, when };
+      : { role: m.role, content: m.content, when, ...(m.role === "user" && m.files ? { files: m.files } : {}) };
   });
 }
 
