@@ -8,7 +8,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { API_URL, PROVIDER_LABEL, useChat } from "./chat-context";
 import { Icon } from "./icons";
-import { useNetwork } from "./network";
+import { openNetwork, useNetwork } from "./network";
 import { announceSection } from "./ui-controls";
 
 type Health = "checking" | "online" | "no-index" | "offline";
@@ -311,7 +311,7 @@ export function StatusBadge() {
                   Internet access is in Settings
                 </Link>
               ) : (
-                <Link href="/insights#section-ins-network" onClick={() => { setOpen(false); announceSection("ins-network"); }} className="font-semibold text-accent">
+                <Link href="/network#requests" onClick={() => { setOpen(false); openNetwork("requests"); }} className="font-semibold text-accent">
                   See what was sent
                 </Link>
               )}

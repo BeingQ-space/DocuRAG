@@ -6,7 +6,7 @@ import { useTheme } from "next-themes";
 import pkg from "../../package.json";
 import { API_URL, useChat } from "./chat-context";
 import { formatBytes, usageStats } from "./insights";
-import { flash, Panel, Popover, reducedMotion, Segmented, SwitchRow } from "./ui-controls";
+import { announceSection, flash, Panel, Popover, reducedMotion, Segmented, SwitchRow } from "./ui-controls";
 import { Icon } from "./icons";
 import { formatWhen, timeZones } from "./dates";
 import { num, regionName, REGIONS } from "./locale";
@@ -46,7 +46,7 @@ const SHORTCUTS: [string[], string][] = [
   [["Esc"], "Close chat search or the model menu"],
 ];
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function Row({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-sm text-muted-foreground">{label}</span>
@@ -449,7 +449,18 @@ export function Settings() {
                 className="w-full max-w-sm accent-accent"
               />
             </Row>
-            <Row label="Copying an answer" hint="What the copy button under an answer puts on the clipboard. Details: the model, tokens, time taken, mode, and the documents asked within.">
+            <Row
+              label="Copying an answer"
+              hint={
+                <>
+                  What the copy button under an answer puts on the clipboard. Details: the model, tokens, time taken, mode, and the documents asked within. To add when each message was sent, to questions and answers alike, turn on Times in copies and exports in{" "}
+                  <button type="button" onClick={() => announceSection("datetime")} className="font-semibold text-accent">
+                    Date &amp; time
+                  </button>
+                  .
+                </>
+              }
+            >
               <Segmented
                 label="Copying an answer"
                 value={prefs.copyAnswer}

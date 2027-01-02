@@ -10,7 +10,7 @@ DocuRAG answers questions from your own documents on your own machine. This page
 - **Models are downloaded once**, the first time they're used; after that DocuRAG loads them from disk without contacting anyone.
 - **No usage telemetry.** DocuRAG turns off the telemetry that some of its libraries send by default.
 - **Nothing on the internet can connect to DocuRAG.** It listens on this machine only.
-- **One switch turns off every outside connection**, and a Network view shows each one that does happen, including exactly what was sent.
+- **One switch turns off every outside connection**, and the Network tab shows each one that does happen, including exactly what was sent.
 
 ## What DocuRAG stores, and where
 
@@ -38,13 +38,13 @@ DocuRAG answers questions from your own documents on your own machine. This page
 - the recent conversation, if memory is on: up to the number of earlier turns set in Settings > Answers, with long earlier answers shortened;
 - in **Sourced** mode, the retrieved passages (five by default), with their file names and page numbers;
 - in **Freeform** mode, no passages;
-- your own instructions from Settings > Answers, if you've set any (the Network view labels them).
+- your own instructions from Settings > Answers, if you've set any (the Network tab labels them).
 
 Routing a message and rewriting a follow-up question into a search query are separate requests to the same provider, with the same conversation. What the provider does with this is governed by its own terms. With a local model through Ollama, none of this leaves your machine.
 
 **2. Downloading a model, the first time it's needed.** The embedding model, and the reranker if you turn one on, come from Hugging Face. A download tells Hugging Face your IP address, which model you asked for, and your software versions. Once a model is on disk, DocuRAG loads it without going online (without this, the library it uses would contact Hugging Face on every start). The comparison tool downloads the models it compares, after checking there's room for them.
 
-**3. Downloading a model through Ollama, when you ask.** In Settings > Models & keys, choosing a model to download asks Ollama to fetch it from its own library or from Hugging Face. Ollama does the downloading itself, so those sites see your IP address and which model you chose. DocuRAG records the request in the Network view, and doesn't ask at all while internet access is off; Ollama, as a separate program, isn't covered by DocuRAG's switch otherwise. Pasting a link works a little differently: looking up a Hugging Face page, or downloading a `.gguf` file from another site, is done by DocuRAG itself, so it goes through the Internet access switch and shows in the Network view. Only secure (https) links to public sites are accepted.
+**3. Downloading a model through Ollama, when you ask.** In Settings > Models & keys, choosing a model to download asks Ollama to fetch it from its own library or from Hugging Face. Ollama does the downloading itself, so those sites see your IP address and which model you chose. DocuRAG records the request in the Network tab, and doesn't ask at all while internet access is off; Ollama, as a separate program, isn't covered by DocuRAG's switch otherwise. Pasting a link works a little differently: looking up a Hugging Face page, or downloading a `.gguf` file from another site, is done by DocuRAG itself, so it goes through the Internet access switch and shows in the Network tab. Only secure (https) links to public sites are accepted.
 
 **4. Installing and updating.** Setting up the project (`uv sync`, `npm ci`) downloads packages from PyPI and npm, as any software install does. This is outside the running app.
 
@@ -74,19 +74,19 @@ You don't have to take this page's word for it:
 - **Watch live.** `nettop -P` in Terminal shows network traffic per app as it happens (press `q` to quit).
 - **Use a firewall.** [LuLu](https://objective-see.org/products/lulu.html), free and open source, asks before any app connects to the internet and can block DocuRAG entirely. With a local model and your models downloaded, DocuRAG should keep working with every connection blocked; if something stops working, that's a bug worth reporting.
 
-## The Internet access switch and the Network view
+## The Internet access switch and the Network tab
 
 **Settings > Privacy > Internet access** decides whether DocuRAG may connect outside this machine at all. Turned off, DocuRAG's server refuses every outside connection and every outside name lookup (so not even your DNS server hears where it would have gone), and Hugging Face downloads switch to offline. Cloud models and model downloads then stop working, with a message saying why; a local model through Ollama and everything else keep working. The choice is saved in `.docurag/network.json` and applies to everything DocuRAG runs: the API and the evaluation tools. `INTERNET=off` in `.env` sets the starting value before you've chosen.
 
-**Insights > Network** shows, live:
+The **Network** tab shows, live (filter by connections, cloud requests, blocked, or incoming refused, or search by name, address, or purpose):
 
-- every outside connection DocuRAG's server made, where it went and why ("Anthropic (cloud model)", "Downloading a model from Hugging Face");
+- every outside destination DocuRAG's server reached, grouped by parent domain (`storage.googleapis.com` under `googleapis.com`, using the public suffix list bundled with the app, so nothing is looked up online), with each address it used, how often, and why ("Anthropic (cloud model)", "Downloading a model from Hugging Face");
 - for each request to a cloud model, **exactly what was sent**: the instructions, your question, the passages, and the earlier conversation, with the number of characters;
 - every attempt the switch blocked, and every request refused because it wasn't addressed to this machine;
 - what the **operating system** reports for DocuRAG's server right now: the addresses it listens on (marked "this machine only" when they are) and any open connection outside, flagged if the guard's log doesn't account for it.
 
-The **header** shows Online or Offline at a glance, with this session's outside activity, and links to the Network view. When a cloud model is selected and access is off, its badge turns amber and says why.
+The **header** shows Online or Offline at a glance, with this session's outside activity, and links to the Network tab. When a cloud model is selected and access is off, its badge turns amber and says why.
 
-The log lives in the server's memory for the current session only: it's never written to disk, and restarting DocuRAG clears it. You can also clear it yourself (the trash icon on the Network card), or download it as text or data; the download leaves out times, like DocuRAG's other exports. In the card, DocuRAG's own instructions to the model are boxed and closed by default, since they're the same for every request; the download includes them in full.
+The log lives in the server's memory for the current session only: it's never written to disk, and restarting DocuRAG clears it. You can also clear it yourself (the trash icon in the Network tab), or download it as text or data; the download leaves out times unless you turn on Settings > Date & time > Times in copies and exports. In the activity list, DocuRAG's own instructions to the model are boxed and closed by default, since they're the same for every request; the download includes them in full.
 
-**What this covers, and what it doesn't.** The switch works inside DocuRAG's server process, where all of DocuRAG's own network traffic happens. Ollama and your browser are separate programs, with their own behavior. Code with its own network stack isn't stopped by a guard like this; with access off nothing in DocuRAG should start such code, and the operating system's view in the Network card would show its connection anyway. For an independent check, use the tools under "Check it yourself".
+**What this covers, and what it doesn't.** The switch works inside DocuRAG's server process, where all of DocuRAG's own network traffic happens. Ollama and your browser are separate programs, with their own behavior. Code with its own network stack isn't stopped by a guard like this; with access off nothing in DocuRAG should start such code, and the operating system's view in the Network tab would show its connection anyway. For an independent check, use the tools under "Check it yourself".

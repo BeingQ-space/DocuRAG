@@ -4,11 +4,12 @@
 // the header indicator, and the Network card (Insights), all from GET /network.
 import { num } from "./locale";
 import Link from "next/link";
+import { getDomain } from "tldts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { API_URL, useChat, type Settings } from "./chat-context";
 import { copyWhen, formatWhen } from "./dates";
 import { Icon } from "./icons";
-import { announceSection, Panel, Popover, SwitchRow } from "./ui-controls";
+import { Panel, Popover, SwitchRow } from "./ui-controls";
 
 type Message = { role: string; text: string; cut: boolean };
 export type NetEvent = {
@@ -233,14 +234,11 @@ export function NetworkIndicator() {
           </p>
 
           <Link
-            href="/insights#section-ins-network"
-            onClick={() => {
-              setOpen(false);
-              announceSection("ins-network");
-            }}
+            href="/network"
+            onClick={() => setOpen(false)}
             className="flex items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-on-accent"
           >
-            Open Network view
+            Open the Network tab
             <Icon name="arrow-out" size={13} />
           </Link>
         </div>
@@ -268,8 +266,8 @@ export function InternetSwitch() {
             {state.internet
               ? `This session: ${state.connections} outside connection${state.connections === 1 ? "" : "s"}, ${state.requests} cloud request${state.requests === 1 ? "" : "s"}, ${state.blocked} blocked. `
               : `Nothing leaves this machine${state.blocked ? `; ${state.blocked} attempt${state.blocked === 1 ? "" : "s"} refused so far` : ""}. `}
-            <Link href="/insights#section-ins-network" onClick={() => announceSection("ins-network")} className="font-semibold text-accent">
-              See every connection in Insights
+            <Link href="/network" className="font-semibold text-accent">
+              See every connection in the Network tab
             </Link>
           </>
         )}
@@ -492,20 +490,29 @@ const HOST_NAMES: Record<string, string> = {
   "huggingface.co": "Hugging Face", "registry.ollama.ai": "Ollama library", "api.anthropic.com": "Anthropic",
 };
 const hostName = (h: string) => HOST_NAMES[h] ?? HOST_NAMES[h.replace(/^www\./, "")] ?? h.replace(/^www\./, "");
+
+// The parent domain a host belongs to (storage.googleapis.com -> googleapis.com),
+// from the public suffix list bundled with the app, so nothing is looked up online
+// and a.co.uk and b.co.uk stay apart. Addresses are their own group.
+export function parentOf(host: string): string {
+  if (!host || /^[\d.]+$/.test(host) || host.includes(":")) return host;
+  return getDomain(host) ?? host;
+}
 const isLocalHost = (h: string) => isLocalAddress(h) || h === "localhost";
 
 // A map of where DocuRAG connected this session: this Mac in the middle, each
 // outside destination around it, links as thick as they were busy.
-function NetworkMap({ state }: { state: NetState }) {
+function NetworkMap({ state, events }: { state: NetState; events: NetEvent[] }) {
   const [picked, setPicked] = useState<string | null>(null); // a destination clicked or chosen with the keyboard
-  const groups = new Map<string, { name: string; count: number; blocked: number }>();
-  for (const e of state.events) {
+  const groups = new Map<string, { name: string; count: number; blocked: number; hosts: Set<string> }>();
+  for (const e of events) {
     if (e.kind === "setting" || e.kind === "incoming") continue;
     const host = e.host ?? e.address;
     if (!host || isLocalHost(host)) continue;
-    const name = hostName(host);
-    const g = groups.get(name) ?? { name, count: 0, blocked: 0 };
+    const name = hostName(parentOf(host));
+    const g = groups.get(name) ?? { name, count: 0, blocked: 0, hosts: new Set<string>() };
     g.count++;
+    g.hosts.add(host);
     if (e.status !== "allowed") g.blocked++;
     groups.set(name, g);
   }
@@ -574,7 +581,7 @@ function NetworkMap({ state }: { state: NetState }) {
           <span className="text-muted-foreground">
             {`: ${groups.get(picked)!.count} connection${groups.get(picked)!.count === 1 ? "" : "s"}${
               groups.get(picked)!.blocked ? `, ${groups.get(picked)!.blocked} blocked` : ", all allowed"
-            }`}
+            }, to ${[...groups.get(picked)!.hosts].join(", ")}`}
           </span>
         </p>
       )}
@@ -595,10 +602,111 @@ function NetworkMap({ state }: { state: NetState }) {
   );
 }
 
-export function NetworkCard() {
-  const { state, error } = useNetwork();
-  const [now, setNow] = useState<number | null>(null);          // set after mounting: the build pre-renders this page
-  const [showAll, setShowAll] = useState(false);
+// Which events each filter shows. Counts come from the same events, so a chip's
+// number always matches what clicking it lists.
+type Filter = "all" | "connections" | "requests" | "blocked" | "refused";
+const FILTERS: [Filter, string, (e: NetEvent) => boolean][] = [
+  ["all", "All", () => true],
+  ["connections", "Connections", (e) => (e.kind === "connection" || e.kind === "lookup") && e.status === "allowed"],
+  ["requests", "Cloud requests", (e) => e.kind === "request"],
+  ["blocked", "Blocked", (e) => e.status === "blocked"],
+  ["refused", "Incoming refused", (e) => e.kind === "incoming" && e.status === "refused"],
+];
+const isFilter = (v: string): v is Filter => FILTERS.some(([f]) => f === v);
+
+function matches(e: NetEvent, query: string): boolean {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  const host = e.host ?? e.address ?? "";
+  return [host, parentOf(host), e.address, e.purpose, e.detail?.path].some((x) => (x ?? "").toLowerCase().includes(q));
+}
+
+type HostStats = { count: number; blocked: number; first: number; last: number };
+type Group = { parent: string; name: string; purposes: Set<string>; hosts: Map<string, HostStats> } & HostStats;
+
+// Outside destinations grouped by parent domain, busiest first, like Little Snitch.
+function groupDestinations(events: NetEvent[]): Group[] {
+  const groups = new Map<string, Group>();
+  for (const e of events) {
+    if (e.kind === "setting" || e.kind === "incoming") continue;
+    const host = e.host ?? e.address;
+    if (!host || isLocalHost(host)) continue;
+    const parent = parentOf(host);
+    const g = groups.get(parent) ?? { parent, name: hostName(parent), purposes: new Set<string>(), hosts: new Map(), count: 0, blocked: 0, first: e.at, last: e.at };
+    const h = g.hosts.get(host) ?? { count: 0, blocked: 0, first: e.at, last: e.at };
+    for (const x of [g, h]) {
+      x.count++;
+      if (e.status !== "allowed") x.blocked++;
+      x.first = Math.min(x.first, e.at);
+      x.last = Math.max(x.last, e.at);
+    }
+    if (e.purpose) g.purposes.add(e.purpose);
+    g.hosts.set(host, h);
+    groups.set(parent, g);
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count || a.parent.localeCompare(b.parent));
+}
+
+function StatusChip({ count, blocked }: { count: number; blocked: number }) {
+  const allBlocked = blocked === count;
+  return (
+    <span className={`flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${allBlocked ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : blocked ? "bg-amber-500/10 text-amber-700 dark:text-amber-400" : "bg-accent/15 text-accent"}`}>
+      {allBlocked ? "blocked" : blocked ? `${blocked} blocked` : "allowed"}
+    </span>
+  );
+}
+
+function DestinationRow({ g, now }: { g: Group; now: number | null }) {
+  const { prefs } = useChat();
+  const [open, setOpen] = useState(false);
+  const when = (at: number) => (now === null ? "" : formatWhen(at, prefs, now));
+  const several = g.hosts.size > 1 || [...g.hosts.keys()][0] !== g.parent;
+  return (
+    <li className="rounded-xl border border-muted-foreground/15">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-muted-foreground/10"
+      >
+        <span aria-hidden="true" className={`flex-shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${open ? "" : "-rotate-90"}`}>
+          <Icon name="chevron" size={12} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold">{g.name}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {g.name !== g.parent ? `${g.parent}, ` : ""}
+            {several ? `${g.hosts.size} address${g.hosts.size === 1 ? "" : "es"}, ` : ""}
+            {`${num(g.count)} connection${g.count === 1 ? "" : "s"}`}
+            {now !== null ? `, last ${when(g.last)}` : ""}
+          </span>
+        </span>
+        <StatusChip count={g.count} blocked={g.blocked} />
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2 border-t border-muted-foreground/15 px-3 py-2.5 text-xs">
+          {g.purposes.size > 0 && <p className="text-muted-foreground">Why: {[...g.purposes].join("; ")}.</p>}
+          <ul className="flex flex-col gap-1">
+            {[...g.hosts.entries()].sort((a, b) => b[1].count - a[1].count).map(([host, h]) => (
+              <li key={host} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 break-all font-mono">{host}</span>
+                <span className="flex-shrink-0 tabular-nums text-muted-foreground">
+                  {num(h.count)}
+                  {now !== null ? `, first ${when(h.first)}, last ${when(h.last)}` : ""}
+                </span>
+                <StatusChip count={h.count} blocked={h.blocked} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </li>
+  );
+}
+
+// Shared by the page: a clock for "how long ago", set after mounting (the build pre-renders pages).
+function useNetworkClock(): number | null {
+  const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     const first = setTimeout(() => setNow(Date.now()), 0);
     const t = setInterval(() => setNow(Date.now()), 5000);
@@ -607,97 +715,184 @@ export function NetworkCard() {
       clearInterval(t);
     };
   }, []);
+  return now;
+}
 
-  const subtitle = "Every connection DocuRAG's server makes outside this machine";
-  if (error || !state)
-    return (
-      <Panel id="ins-network" title="Network" icon="globe" subtitle={subtitle}>
-        <p className="text-sm text-muted-foreground">{error ? "The API isn't reachable." : "Loading..."}</p>
-      </Panel>
-    );
+const FILTER_EVENT = "docurag:network-filter"; // a link on this same page changes the filter (no hashchange then)
 
-  const events = showAll ? state.events : state.events.slice(0, 12);
-  const listeningLocal = state.os.listening.length > 0 && state.os.listening.every(isLocalAddress);
-  const unlogged = state.os.outside.filter((o) => !o.logged);
+// Links to the Network tab, optionally with a filter: /network#requests.
+export function openNetwork(filter?: Filter) {
+  if (filter) window.dispatchEvent(new CustomEvent(FILTER_EVENT, { detail: filter }));
+}
+
+// The Network tab: every connection DocuRAG's server makes outside this machine.
+export function NetworkPage() {
+  const { state, error } = useNetwork();
+  const now = useNetworkClock();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    const fromHash = () => {
+      const h = window.location.hash.replace("#", "");
+      if (isFilter(h)) setFilter(h);
+    };
+    const fromLink = (e: Event) => {
+      const f = (e as CustomEvent<string>).detail;
+      if (isFilter(f)) setFilter(f);
+    };
+    const first = setTimeout(fromHash, 0);
+    window.addEventListener("hashchange", fromHash);
+    window.addEventListener(FILTER_EVENT, fromLink);
+    return () => {
+      clearTimeout(first);
+      window.removeEventListener("hashchange", fromHash);
+      window.removeEventListener(FILTER_EVENT, fromLink);
+    };
+  }, []);
+
+  const chosen = FILTERS.find(([f]) => f === filter)!;
+  const shown = state ? state.events.filter((e) => chosen[2](e) && matches(e, query.trim())) : [];
+  const destinations = groupDestinations(shown);
+  const listeningLocal = !!state && state.os.listening.length > 0 && state.os.listening.every(isLocalAddress);
+  const unlogged = state ? state.os.outside.filter((o) => !o.logged) : [];
+
   return (
-    <Panel id="ins-network" title="Network" icon={state.internet ? "globe" : "globe-off"} subtitle={subtitle} actions={<LogActions state={state} />}>
-      <div className={`flex items-center justify-between gap-3 rounded-xl px-4 py-3 ${state.internet ? "bg-accent/10" : "well"}`}>
-        <div>
-          <p className="text-sm font-semibold">Internet access {state.internet ? "on" : "off"}</p>
-          <p className="text-xs text-muted-foreground">
-            {state.internet
-              ? "Outside connections are allowed and listed below."
-              : "Every connection outside this machine is refused."}{" "}
-            {state.guard ? "The guard is active." : "The guard isn't active in this process."}
-          </p>
+    <main className="min-h-0 flex-1 overflow-y-auto p-6">
+      <div className="mx-auto flex max-w-5xl flex-col gap-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-xl font-bold">Network</h2>
+          <p className="text-xs text-muted-foreground">Every connection DocuRAG&apos;s server makes outside this machine, this session</p>
         </div>
-        <Link href="/settings#section-privacy" onClick={() => announceSection("privacy")} className="flex-shrink-0 text-xs font-semibold text-accent">
-          Change in Settings
-        </Link>
-      </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {[
-          ["Connections", state.connections],
-          ["Cloud requests", state.requests],
-          ["Blocked", state.blocked],
-          ["Incoming refused", state.refused_incoming],
-        ].map(([label, value]) => (
-          <div key={label as string} className="well rounded-xl px-3 py-2.5">
-            <p className="text-xs text-muted-foreground">{label}</p>
-            <p className="text-lg font-semibold tabular-nums">{value}</p>
-          </div>
-        ))}
-      </div>
-
-      <NetworkMap state={state} />
-
-      <div className="flex flex-col gap-2">
-        <p className="text-sm font-semibold">Right now, as the operating system reports it</p>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="text-muted-foreground">Listening on</span>
-          {state.os.listening.length ? (
-            state.os.listening.map((a) => (
-              <span key={a} className="well rounded-md px-1.5 py-0.5 font-mono tabular-nums">{a}</span>
-            ))
-          ) : (
-            <span className="text-muted-foreground">{state.os.error ? "unavailable" : "nothing in this process"}</span>
-          )}
-          {state.os.listening.length > 0 && (
-            <span className={`rounded-full px-2 py-0.5 font-semibold ${listeningLocal ? "bg-accent/15 text-accent" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"}`}>
-              {listeningLocal ? "this machine only" : "reachable from your network"}
-            </span>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {state.os.outside.length === 0
-            ? "No open connections outside this machine."
-            : `${state.os.outside.length} open connection${state.os.outside.length === 1 ? "" : "s"} outside: ${state.os.outside.map((o) => o.what ?? o.host ?? o.address).join(", ")}.`}
-          {unlogged.length > 0 && (
-            <span className="font-semibold text-amber-600 dark:text-amber-400"> {unlogged.length} not in the guard&rsquo;s log.</span>
-          )}
-        </p>
-      </div>
-
-      <div className="flex flex-col gap-1">
-        <p className="text-sm font-semibold">Activity this session</p>
-        {state.events.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            Nothing has left this machine. With a local model and your models downloaded, this list stays empty.
-          </p>
+        {error || !state ? (
+          <p className="text-sm text-muted-foreground">{error ? "The API isn't reachable." : "Loading..."}</p>
         ) : (
-          <ul className="flex flex-col gap-0.5">
-            {events.map((e) => (
-              <EventRow key={e.id} e={e} now={now} />
-            ))}
-          </ul>
-        )}
-        {state.events.length > 12 && (
-          <button type="button" onClick={() => setShowAll((v) => !v)} className="self-start text-xs font-semibold text-accent">
-            {showAll ? "Show less" : `Show all ${state.events.length}`}
-          </button>
+          <>
+            <div className={`flex flex-col gap-3 rounded-2xl p-4 ${state.internet ? "bg-accent/10" : "well"}`}>
+              <InternetSwitch />
+              <p className="text-xs text-muted-foreground">{state.guard ? "The guard is active in this process." : "The guard isn't active in this process."}</p>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              <div role="group" aria-label="Show" className="flex flex-wrap gap-2">
+                {FILTERS.map(([f, label, test]) => {
+                  const n = state.events.filter(test).length;
+                  return (
+                    <button
+                      key={f}
+                      type="button"
+                      aria-pressed={filter === f}
+                      onClick={() => setFilter(f)}
+                      className={`flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition-colors ${filter === f ? "bg-accent text-on-accent" : "well hover:bg-muted-foreground/10"}`}
+                    >
+                      <span>{label}</span>
+                      <span className={`tabular-nums font-semibold ${filter === f ? "" : "text-muted-foreground"}`}>{num(n)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by name, address, or purpose"
+                aria-label="Search connections"
+                className="well w-full max-w-md rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+
+            <Panel id="net-destinations" title="Destinations" icon="globe" count={destinations.length} subtitle="Grouped by parent domain; open one for each address it used" actions={<LogActions state={state} />}>
+              {destinations.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  {state.events.length === 0 ? "Nothing has left this machine this session." : "No outside destinations match."}
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {destinations.map((g) => (
+                    <DestinationRow key={g.parent} g={g} now={now} />
+                  ))}
+                </ul>
+              )}
+            </Panel>
+
+            <Panel id="net-map" title="Where connections went" icon="globe">
+              <NetworkMap state={state} events={shown} />
+            </Panel>
+
+            <Panel id="net-activity" title="Activity" icon="list" count={shown.length} subtitle="Newest first; scrolls on its own">
+              {shown.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {state.events.length === 0
+                    ? "Nothing has left this machine. With a local model and your models downloaded, this list stays empty."
+                    : "Nothing matches the filter."}
+                </p>
+              ) : (
+                <ul aria-label="Activity" className="flex max-h-[28rem] flex-col gap-0.5 overflow-y-auto pr-1">
+                  {shown.map((e) => (
+                    <EventRow key={e.id} e={e} now={now} />
+                  ))}
+                </ul>
+              )}
+            </Panel>
+
+            <Panel id="net-now" title="Right now" icon="info" subtitle="As the operating system reports it">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-muted-foreground">Listening on</span>
+                {state.os.listening.length ? (
+                  state.os.listening.map((a) => (
+                    <span key={a} className="well rounded-md px-1.5 py-0.5 font-mono tabular-nums">{a}</span>
+                  ))
+                ) : (
+                  <span className="text-muted-foreground">{state.os.error ? "unavailable" : "nothing in this process"}</span>
+                )}
+                {state.os.listening.length > 0 && (
+                  <span className={`rounded-full px-2 py-0.5 font-semibold ${listeningLocal ? "bg-accent/15 text-accent" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"}`}>
+                    {listeningLocal ? "this machine only" : "reachable from your network"}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {state.os.outside.length === 0
+                  ? "No open connections outside this machine."
+                  : `${state.os.outside.length} open connection${state.os.outside.length === 1 ? "" : "s"} outside: ${state.os.outside.map((o) => o.what ?? o.host ?? o.address).join(", ")}.`}
+                {unlogged.length > 0 && <span className="font-semibold text-amber-600 dark:text-amber-400"> {unlogged.length} not in the guard&rsquo;s log.</span>}
+              </p>
+            </Panel>
+          </>
         )}
       </div>
+    </main>
+  );
+}
+
+// Insights: the counts at a glance, and the way to the Network tab.
+export function NetworkSummary() {
+  const { state, error } = useNetwork();
+  const top = state ? groupDestinations(state.events).slice(0, 3) : [];
+  return (
+    <Panel id="ins-network" title="Network" icon={state && !state.internet ? "globe-off" : "globe"} subtitle="Connections outside this machine, this session">
+      {error || !state ? (
+        <p className="text-sm text-muted-foreground">{error ? "The API isn't reachable." : "Loading..."}</p>
+      ) : (
+        <>
+          <p className="text-sm">
+            Internet access <span className="font-semibold">{state.internet ? "on" : "off"}</span>
+            {top.length > 0 && <span className="text-muted-foreground">{`. Most contacted: ${top.map((g) => `${g.name} (${num(g.count)})`).join(", ")}.`}</span>}
+          </p>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {FILTERS.slice(1).map(([f, label, test]) => (
+              <Link key={f} href={`/network#${f}`} onClick={() => openNetwork(f)} className="well rounded-xl px-3 py-2.5 transition-colors hover:bg-muted-foreground/10">
+                <span className="block text-xs text-muted-foreground">{label}</span>
+                <span className="block text-lg font-semibold tabular-nums">{num(state.events.filter(test).length)}</span>
+              </Link>
+            ))}
+          </div>
+          <Link href="/network" className="self-start text-xs font-semibold text-accent">
+            Open the Network tab
+          </Link>
+        </>
+      )}
     </Panel>
   );
 }

@@ -8,7 +8,7 @@ import { fetchDocuments, type DocFile } from "./documents-api";
 import { useNow } from "./time-ago";
 import { API_URL, PROVIDER_LABEL, useChat, type Conversation, type Turn, type Version } from "./chat-context";
 import { Icon } from "./icons";
-import { NetworkCard } from "./network";
+import { NetworkSummary } from "./network";
 
 // ---------- shapes returned by GET /stats ----------
 
@@ -741,6 +741,109 @@ function CardsMenu({ hidden, setHidden }: { hidden: string[]; setHidden: (v: str
   );
 }
 
+const GAP = 24; // px between cards (gap-6)
+
+// Cards in two columns, each placed in whichever column is shorter so far,
+// using their measured heights. They're placed again when the set of cards
+// changes (the Cards menu), when data changes their heights, or when the width
+// changes, but never because a card was collapsed or expanded: nothing moves
+// out from under the pointer. Narrow screens get one column in order.
+function BalancedColumns({ cards }: { cards: { id: string; node: ReactNode }[] }) {
+  const { prefs } = useChat();
+  const heights = useRef(new Map<string, number>());
+  const elements = useRef(new Map<Element, string>());
+  const observer = useRef<ResizeObserver | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const collapsed = prefs.collapsedSections.join("|");
+  const collapsedRef = useRef(collapsed); // the collapse state the latest layout saw
+  const latestCollapsed = useRef(collapsed);
+  const order = useRef<string[]>([]);
+  const [assign, setAssign] = useState<Record<string, number>>({});
+  const [wide, setWide] = useState(false);
+
+  useEffect(() => {
+    latestCollapsed.current = collapsed;
+    order.current = cards.map((c) => c.id);
+  });
+
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1024px)");
+    const update = () => setWide(query.matches);
+    const first = setTimeout(update, 0);
+    query.addEventListener("change", update);
+    return () => {
+      clearTimeout(first);
+      query.removeEventListener("change", update);
+    };
+  }, []);
+
+  useEffect(() => {
+    const place = () => {
+      const totals = [0, 0];
+      const next: Record<string, number> = {};
+      for (const id of order.current) {
+        const col = totals[0] <= totals[1] ? 0 : 1;
+        next[id] = col;
+        totals[col] += (heights.current.get(id) ?? 0) + GAP;
+      }
+      setAssign((prev) => (order.current.every((id) => prev[id] === next[id]) && Object.keys(prev).length === order.current.length ? prev : next));
+    };
+    observer.current = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const id = elements.current.get(entry.target);
+        if (id) heights.current.set(id, entry.contentRect.height);
+      }
+      if (latestCollapsed.current !== collapsedRef.current) {
+        collapsedRef.current = latestCollapsed.current; // a card was collapsed or expanded: keep the layout
+        return;
+      }
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(place, 120);
+    });
+    for (const el of elements.current.keys()) observer.current.observe(el);
+    const first = setTimeout(place, 0);
+    return () => {
+      clearTimeout(first);
+      if (timer.current) clearTimeout(timer.current);
+      observer.current?.disconnect();
+    };
+  }, [cards.map((c) => c.id).join("|"), wide]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const track = (id: string) => (el: HTMLDivElement | null) => {
+    if (!el) return;
+    for (const [known, knownId] of elements.current) if (knownId === id && known !== el) elements.current.delete(known);
+    if (!elements.current.has(el)) {
+      elements.current.set(el, id);
+      observer.current?.observe(el);
+    }
+  };
+
+  if (!wide) {
+    return (
+      <div className="flex flex-col gap-6">
+        {cards.map((c) => (
+          <div key={c.id}>{c.node}</div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-2 items-start gap-6">
+      {[0, 1].map((col) => (
+        <div key={col} className="flex flex-col gap-6">
+          {cards
+            .filter((c, i) => (assign[c.id] ?? i % 2) === col)
+            .map((c) => (
+              <div key={c.id} ref={track(c.id)} data-card={c.id}>
+                {c.node}
+              </div>
+            ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Insights() {
   const { conversations, prefs, setPref } = useChat();
   const [stats, setStats] = useState<Stats | null>(null);
@@ -838,24 +941,20 @@ export function Insights() {
             {filtered ? `Showing ${num(usage.answers)} of ${num(everything.answers)} answers. ` : ""}Filters apply to the cards built from your chats: Your usage, Model usage, Answer health, Modes, and Activity over time.
           </p>
         </div>
-        {/* Two independent columns: each card keeps its natural height and collapses
-            fully, and cards never jump between columns when others collapse. */}
-        <div className="grid items-start gap-6 lg:grid-cols-2">
-          <div className="flex flex-col gap-6">
-            {visible("ins-system") && <SystemCard s={stats?.system} history={history} details={prefs.showSystemDetails} />}
-            {visible("ins-index") && <IndexCard i={stats?.index} />}
-            {visible("ins-usage") && <UsageCard u={usage} filtered={filtered} />}
-            {visible("ins-health") && <HealthCard a={answers} filtered={filtered} />}
-            {visible("ins-activity") && <ActivityCard a={answers} show={prefs.showActivity} filtered={filtered} />}
-          </div>
-          <div className="flex flex-col gap-6">
-            {visible("ins-network") && <NetworkCard />}
-            {visible("ins-accel") && <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} />}
-            {visible("ins-library") && <LibraryCard docs={docs} names={prefs.showDocNames} />}
-            {visible("ins-models") && <ModelChartCard u={usage} filtered={filtered} />}
-            {visible("ins-modes") && <ModesCard a={answers} filtered={filtered} />}
-          </div>
-        </div>
+        <BalancedColumns
+          cards={[
+            { id: "ins-system", node: <SystemCard s={stats?.system} history={history} details={prefs.showSystemDetails} /> },
+            { id: "ins-network", node: <NetworkSummary /> },
+            { id: "ins-index", node: <IndexCard i={stats?.index} /> },
+            { id: "ins-accel", node: <AcceleratorCard a={stats?.accelerators} fetchedAt={fetchedAt} details={prefs.showSystemDetails} /> },
+            { id: "ins-usage", node: <UsageCard u={usage} filtered={filtered} /> },
+            { id: "ins-library", node: <LibraryCard docs={docs} names={prefs.showDocNames} /> },
+            { id: "ins-health", node: <HealthCard a={answers} filtered={filtered} /> },
+            { id: "ins-models", node: <ModelChartCard u={usage} filtered={filtered} /> },
+            { id: "ins-activity", node: <ActivityCard a={answers} show={prefs.showActivity} filtered={filtered} /> },
+            { id: "ins-modes", node: <ModesCard a={answers} filtered={filtered} /> },
+          ].filter((c) => visible(c.id))}
+        />
       </div>
     </main>
   );

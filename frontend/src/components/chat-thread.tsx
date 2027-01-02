@@ -29,7 +29,7 @@ import { CopyButton, ICON_BUTTON } from "./copy-button";
 import { DOCUMENT_ACCEPT, uploadPdfs, uploadSummary } from "./documents-api";
 import { TimeAgo } from "./time-ago";
 import type { WhenPrefs } from "./dates";
-import { answerCopy } from "./copy-text";
+import { answerCopy, questionCopy } from "./copy-text";
 
 // Message actions (time, copy, edit, retry) fade in on hover or keyboard focus.
 // On touch screens there's no hover, so they simply stay visible.
@@ -514,7 +514,7 @@ export function ChatThread() {
                   )}
                   <span className={`flex items-center gap-1 ${HOVER_REVEAL}`}>
                     {prefs.showMessageTimes && <TimeAgo at={m.at} prefs={prefs} className="mr-1" />}
-                    <CopyButton text={m.content} label="Copy question" />
+                    <CopyButton text={questionCopy(m.content, m.at, prefs)} label="Copy question" />
                     <button
                       type="button"
                       aria-label="Edit question"

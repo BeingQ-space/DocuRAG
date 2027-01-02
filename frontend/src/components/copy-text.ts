@@ -37,9 +37,17 @@ export type AnswerCopy = {
   at?: number; // when it was answered
 };
 
-// The answer, then (by the setting) its sources, then its details.
+// A question, with when it was asked if "Times in copies and exports" is on.
+export function questionCopy(content: string, at: number | undefined, prefs: Settings): string {
+  const when = copyWhen(at, prefs);
+  return when ? `${content}\n\nAsked: ${when}.` : content;
+}
+
+// The answer, then (by the setting) its sources, then its details. When
+// "Times in copies and exports" is on, every choice carries when it was answered.
 export function answerCopy(a: AnswerCopy, prefs: Settings): string {
-  if (prefs.copyAnswer === "answer") return a.content;
+  const answered = copyWhen(a.at, prefs);
+  if (prefs.copyAnswer === "answer") return answered ? `${a.content}\n\nAnswered: ${answered}.` : a.content;
   const parts = [a.content];
   if (a.citations.length > 0) parts.push(a.citations.map((c) => `[${c.index}] ${c.label}`).join("\n"));
   if (prefs.copyAnswer === "details") {
@@ -50,9 +58,10 @@ export function answerCopy(a: AnswerCopy, prefs: Settings): string {
     lines.push(`Time: ${duration(a.meta.latencyMs)}.`);
     lines.push(`${modeText(a.meta, a.within)}.`);
     if ((a.uncited?.length ?? 0) > 0) lines.push(`Citation check: ${plural(a.uncited!.length, "statement has", "statements have")} no citation.`);
-    const when = copyWhen(a.at, prefs);
-    if (when) lines.push(`Answered: ${when}.`);
+    if (answered) lines.push(`Answered: ${answered}.`);
     parts.push(lines.join("\n"));
+  } else if (answered) {
+    parts.push(`Answered: ${answered}.`);
   }
   return parts.join("\n\n");
 }
